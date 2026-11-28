@@ -83,6 +83,23 @@ describe("the Record screen's Transcription card", () => {
     expect(rows[2]).toEqual(["Threads", "2 CPU"]);
   });
 
+  it("shows only the session's own languages in the Speed row", () => {
+    const speed = (langs?: string[]) => transcriptionRows(profile("tier-c-low"), langs)[1]?.[1] ?? "";
+    expect(speed()).not.toMatch(/UR/);
+    expect(speed(["en", "ur"])).toMatch(/^EN\s.*· UR\s/);
+    expect(speed(["en", "ur"])).not.toMatch(/HI/);
+    expect(speed(["ur"])).not.toMatch(/·/);
+  });
+
+  it("shows the Hinglish model's speed for Hindi where the check chose it", () => {
+    const cap = profile("tier-c-low");
+    cap.decision.hinglish = { ...cap.decision.hinglish, ok: true, model: "hinglish-q8_0", rtf: 0.25 };
+    expect(transcriptionRows(cap)[1]?.[1]).toMatch(/HI\s0\.25×/);
+    expect(transcriptionRows(cap, ["hi"])[1]?.[1]).toMatch(/^HI\s0\.25×$/);
+    expect(transcriptionRows(cap, ["en", "ur"])[1]?.[1]).not.toMatch(/0\.25/);
+    expect(transcriptionRows(cap, ["hi", "ur"])[1]?.[1]).not.toMatch(/0\.25/);
+  });
+
   it("names the languages live captions are cleared for", () => {
     expect(liveLanguages(profile("tier-g"))).toEqual(["English"]);
     expect(liveLanguages(profile("tier-c-low"))).toEqual([]);

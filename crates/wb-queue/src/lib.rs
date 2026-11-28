@@ -10,15 +10,19 @@
 //! * [`speed`]: the speed this computer reaches, from the units it has finished, against the profile's;
 //! * [`night`]: the night pass plan (decision D6);
 //! * [`import`]: registering a session folder copied from another machine;
-//! * [`languages`]: a session's languages, English plus at most one of Hindi or Urdu.
+//! * [`languages`]: a session's languages, English plus at most one of Hindi or Urdu;
+//! * [`layout`]: the session folders under the recordings root (dated and flat);
+//! * [`peek`]: a read-only look at a session's jobs for the Sessions screen.
 //!
 //! * [`units`]: cutting a job into work units of about 5 minutes at VAD pauses given as plain data.
 
 pub mod estimate;
 pub mod import;
 pub mod languages;
+pub mod layout;
 pub mod night;
 pub mod order;
+pub mod peek;
 pub mod revision;
 pub mod sched;
 pub mod speed;

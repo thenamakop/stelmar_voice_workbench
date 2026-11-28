@@ -14,8 +14,10 @@ mod machine;
 mod queue;
 // `start_session` here is replaced by `syscheck::start_recording` (the command layer that cancels a running
 // system check first); this file stays byte-identical to the Phase 1 gate build, so its old command is unused.
+mod backup;
 #[allow(dead_code)]
 mod recording;
+mod sessions;
 mod settings;
 mod state;
 mod syscheck;
@@ -159,7 +161,7 @@ pub fn run() -> Result<(), RunError> {
             recording::subscribe_events,
             recording::recorder_snapshot,
             recording::recovery_list,
-            recording::recover_session,
+            syscheck::recover_and_queue,
             engines::list_engines,
             engines::recheck_registry,
             syscheck::get_capability,
@@ -175,6 +177,8 @@ pub fn run() -> Result<(), RunError> {
             queue::set_language_lock,
             queue::import_session,
             queue::session_transcript,
+            backup::backup_check,
+            sessions::list_sessions,
         ])
         .build(tauri::generate_context!())?;
     app.run(|_handle, event| {
@@ -183,4 +187,59 @@ pub fn run() -> Result<(), RunError> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod acl_tests {
+    /// Every command in the handler list must be in the ACL list of `build.rs` and granted by the capability file:
+    /// Tauri refuses any other command at run time, and the mock bridge of the UI tests cannot show that (Phase 6a:
+    /// `list_sessions` and `backup_check` were registered and never granted).
+    #[test]
+    fn every_registered_command_is_in_the_acl_list_and_granted() {
+        use std::collections::BTreeSet;
+        let lib = include_str!("lib.rs");
+        let handler = lib
+            .split("generate_handler![")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_default();
+        let registered: BTreeSet<String> = handler
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                l.trim_end_matches(',')
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        let build = include_str!("../build.rs");
+        let commands: BTreeSet<String> = build
+            .split("COMMANDS: &[&str] = &[")
+            .nth(1)
+            .and_then(|s| s.split("];").next())
+            .unwrap_or_default()
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        let capability = include_str!("../capabilities/default.json");
+        let granted: BTreeSet<String> = capability
+            .split('"')
+            .filter_map(|t| t.strip_prefix("allow-"))
+            .map(|t| t.replace('-', "_"))
+            .collect();
+        assert!(registered.len() > 25, "{registered:?}");
+        assert_eq!(
+            registered, commands,
+            "handler list and COMMANDS in build.rs"
+        );
+        assert_eq!(
+            registered, granted,
+            "handler list and capabilities/default.json"
+        );
+    }
 }

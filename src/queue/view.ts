@@ -16,9 +16,15 @@ export function sessionLabel(folder: string): string {
     .join(" ");
 }
 
-/** The folder name from a full session path (what the queue commands call a session). */
+/**
+ * The key the queue gives a session: "2027-02-08/hall__title" for a recorded session, the folder name alone for an
+ * imported one (the same rule as `session_key` in crates/wb-queue/src/layout.rs; folder names repeat across days).
+ */
 export function sessionName(dir: string): string {
-  return dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+  const parts = dir.split(/[\\/]/).filter(Boolean);
+  const folder = parts.pop() ?? dir;
+  const day = parts.pop();
+  return day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? `${day}/${folder}` : folder;
 }
 
 export const KIND_LABEL: Record<JobKind, string> = {

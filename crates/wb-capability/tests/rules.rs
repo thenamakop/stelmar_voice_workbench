@@ -1182,7 +1182,7 @@ fn the_verdict_names_the_kept_model_and_why_the_hinglish_model_was_not_measured(
         d.verdict
             .iter()
             .any(|l| l.contains("The Hinglish model could not be measured in the Quick Check (time ran out).")
-                && l.contains("English+Hindi sessions use medium and large-v3-turbo-q5_0, which can translate Hindi into English.")
+                && l.contains("English + Hindi and Hindi-only sessions use medium and large-v3-turbo-q5_0, or large-v3-turbo-q5_0 alone, which can translate Hindi into English.")
                 && l.contains("Run the Full Check once on this machine (about 95 minutes) to enable it.")),
         "{:#?}",
         d.verdict
@@ -1240,7 +1240,7 @@ fn the_verdict_says_why_the_pair_was_not_measured_when_the_model_alone_was() {
     let d = decide_with(&p, false);
     assert!(
         d.verdict.iter().any(|l| l.contains(
-            "The Hinglish model could not be measured in the Quick Check (time ran out). English+Hindi sessions use"
+            "The Hinglish model could not be measured in the Quick Check (time ran out). English + Hindi and Hindi-only sessions use"
         ) && l.contains("Run the Full Check once on this machine (about 95 minutes) to enable it.")),
         "{:#?}",
         d.verdict
@@ -1541,4 +1541,171 @@ fn a_pick_must_meet_the_bar_with_the_detection_allowance_not_only_on_the_bench_f
             .iter()
             .any(|v| v.contains("detects the language of every chunk"))
     );
+}
+
+fn every_verdict() -> Vec<(&'static str, Vec<String>)> {
+    let skipped = |reason: &str| {
+        let mut p = legion_with_card(8.0, None);
+        p.skipped.push(Skipped {
+            step: SKIPPED_HINGLISH.to_string(),
+            reason: reason.to_string(),
+        });
+        p
+    };
+    let profiles: Vec<(&'static str, Profile)> = vec![
+        ("legion", legion_native()),
+        ("strong igpu", strong_igpu_laptop()),
+        ("emu low", emu_low()),
+        ("emu mid hybrid", emu_mid_hybrid()),
+        ("cpu only", cpu_only_weak()),
+        ("slow igpu", slow_igpu()),
+        ("old pc", old_pc()),
+        ("avx512 crash", avx512_crash()),
+        ("legion with card", legion_with_card(8.0, None)),
+        (
+            "time ran out",
+            skipped("left for the full check: 254 s had passed"),
+        ),
+    ];
+    profiles
+        .into_iter()
+        .map(|(n, p)| (n, decide_with(&p, false).verdict))
+        .collect()
+}
+
+/// Phase 6a (owner, 28 Nov 2026): the sessions the Hinglish sentences are about are English + Hindi and Hindi-only ones.
+#[test]
+fn the_verdict_names_hindi_only_sessions() {
+    for (name, verdict) in every_verdict() {
+        for l in &verdict {
+            assert!(
+                !l.contains("English and Hindi sessions") && !l.contains("English+Hindi sessions"),
+                "{name}: {l}"
+            );
+        }
+    }
+    let lines: Vec<String> = every_verdict().into_iter().flat_map(|(_, v)| v).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("English + Hindi and Hindi-only sessions")),
+        "{lines:#?}"
+    );
+}
+
+/// A required speed is written like the measured one: `1.00×`, never a bare `1.00`.
+#[test]
+fn needs_values_carry_the_times_sign() {
+    for (name, verdict) in every_verdict() {
+        for l in &verdict {
+            for (at, _) in l.match_indices("needs ") {
+                let rest = &l[at + "needs ".len()..];
+                let number: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                if !number.is_empty() {
+                    assert!(
+                        rest[number.len()..].starts_with('×'),
+                        "{name}: needs {number} has no times sign: {l}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The "best finished on a faster machine" sentence is said once in a verdict.
+#[test]
+fn the_faster_machine_sentence_appears_at_most_once_per_verdict() {
+    for (name, verdict) in every_verdict() {
+        let all = verdict.join("\n");
+        assert!(
+            all.matches("best finished on a faster machine").count() <= 1,
+            "{name}: {all}"
+        );
+    }
+}
+
+fn hinglish_chosen() -> Capability {
+    let p = legion_with_card(8.0, Some(("hinglish-q8_0", 2.67)));
+    let c = cap(p, false);
+    assert_eq!(c.decision.hinglish.chosen_model(), Some("hinglish-q8_0"));
+    c
+}
+
+/// Phase 6a (9a): the dialog names the model and the ready time of the Hinglish model for Hindi-only and for English + Hindi
+/// sessions, the ones the queue decodes with it.
+#[test]
+fn the_plan_uses_the_hinglish_model_for_hindi_only() {
+    let c = hinglish_chosen();
+    let ranked = rolling_of(&c.decision, Lang::Hi).model.clone();
+    assert_ne!(ranked, "hinglish-q8_0", "the ranked pick is another model");
+    let plan = plan_session(&c, &[Lang::Hi]);
+    assert_eq!(plan.models.len(), 1);
+    assert_eq!(
+        (plan.models[0].lang, plan.models[0].model.as_str()),
+        (Lang::Hi, "hinglish-q8_0")
+    );
+    let rtf = c.decision.hinglish.rtf.unwrap();
+    assert_eq!(plan.ready_after_stop_min, Some(ready_after_stop_min(rtf)));
+    assert!(!plan.lags);
+}
+
+#[test]
+fn the_plan_pairs_the_detector_with_the_hinglish_model_for_english_and_hindi() {
+    let c = hinglish_chosen();
+    let plan = plan_session(&c, &[Lang::En, Lang::Hi]);
+    let by = |l: Lang| {
+        plan.models
+            .iter()
+            .find(|m| m.lang == l)
+            .unwrap()
+            .model
+            .clone()
+    };
+    assert_eq!(by(Lang::Hi), "hinglish-q8_0");
+    assert_eq!(
+        by(Lang::En),
+        c.decision
+            .hinglish
+            .chosen_detector()
+            .unwrap_or("hinglish-q8_0")
+    );
+    let rtf = c.decision.hinglish.rtf.unwrap();
+    assert_eq!(plan.ready_after_stop_min, Some(ready_after_stop_min(rtf)));
+}
+
+#[test]
+fn the_plan_keeps_the_ranked_picks_for_english_urdu_and_when_hinglish_was_not_chosen() {
+    let c = hinglish_chosen();
+    for langs in [vec![Lang::En], vec![Lang::Ur]] {
+        let plan = plan_session(&c, &langs);
+        for m in &plan.models {
+            assert_eq!(m.model, rolling_of(&c.decision, m.lang).model, "{langs:?}");
+        }
+    }
+    let none = cap(legion_with_card(8.0, None), false);
+    assert_eq!(none.decision.hinglish.chosen_model(), None);
+    for langs in [vec![Lang::Hi], vec![Lang::En, Lang::Hi]] {
+        let plan = plan_session(&none, &langs);
+        assert_eq!(plan.models.len(), langs.len());
+        for m in &plan.models {
+            assert_eq!(
+                m.model,
+                rolling_of(&none.decision, m.lang).model,
+                "{langs:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_hinglish_session_rule_is_english_with_hindi_or_hindi_alone() {
+    assert!(is_hinglish_session(&[Lang::Hi]));
+    assert!(is_hinglish_session(&[Lang::En, Lang::Hi]));
+    assert!(!is_hinglish_session(&[Lang::En]));
+    assert!(!is_hinglish_session(&[Lang::Ur]));
+    assert!(!is_hinglish_session(&[Lang::En, Lang::Ur]));
+    assert!(!is_hinglish_session(&[]));
 }

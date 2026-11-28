@@ -126,13 +126,40 @@ pub fn live_state_for(cap: &Capability, lang: Lang) -> LiveState {
     }
 }
 
+/// The sessions the Hinglish model decodes when the system check chose it: English and Hindi together, and Hindi alone.
+/// The queue has the same rule on language codes (`ProfileView::uses_hinglish`); a test in the app keeps them equal.
+pub fn is_hinglish_session(langs: &[Lang]) -> bool {
+    let has = |l: Lang| langs.contains(&l);
+    (has(Lang::En) && has(Lang::Hi)) || (!langs.is_empty() && langs.iter().all(|l| *l == Lang::Hi))
+}
+
 /// The dialog's view of the profile for the ticked languages.
 pub fn plan_session(cap: &Capability, langs: &[Lang]) -> SessionPlan {
     let d = &cap.decision;
     let mut models = Vec::new();
     let mut ready: Option<f64> = None;
     let mut lags = false;
-    for lang in langs {
+    // Phase 6a (9a): where the check chose the Hinglish model, these sessions run on it, so the dialog names it and the
+    // ready time is its speed, not the ranked pick's. shortcut: `rtf` is the Hindi cell the check judged (the pair
+    // when a detector was accepted; only discrete cards have one). For a Hindi-only session that loads the model alone
+    // it is close to, and probably a little over, the real speed (under a minute at about 0.25).
+    let hinglish = d
+        .hinglish
+        .chosen_model()
+        .filter(|_| d.config.is_some() && is_hinglish_session(langs));
+    let on_hinglish = hinglish.zip(d.hinglish.rtf);
+    if let Some((model, rtf)) = on_hinglish {
+        for lang in langs {
+            let detector = d.hinglish.chosen_detector().filter(|_| *lang == Lang::En);
+            models.push(SessionModel {
+                lang: *lang,
+                model: detector.unwrap_or(model).to_owned(),
+                quality_unverified: false,
+            });
+        }
+        ready = Some(ready_after_stop_min(rtf));
+    }
+    for lang in langs.iter().filter(|_| on_hinglish.is_none()) {
         if let Some(rp) = d.languages.get(lang).and_then(|l| l.rolling.as_ref()) {
             models.push(SessionModel {
                 lang: *lang,

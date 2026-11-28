@@ -130,6 +130,14 @@ describe("recording", () => {
     expect(screen.getByRole("heading", { name: "No Session Open" })).toBeTruthy();
   });
 
+  it("counts the transcript rows and the bookmarks on the Record tabs", async () => {
+    mockIPC(bridge({ profile: true, state: "recording", queue: "busy" }));
+    render(<App />);
+    expect(await screen.findByRole("tab", { name: /^Transcript\s*\d+$/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /^Bookmarks\s*0$/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Speakers" })).toBeTruthy();
+  });
+
   it("opens on Record with clock, parts, meter and backup while a session records", async () => {
     mockProfile(true, "recording");
     render(<App />);
@@ -160,7 +168,7 @@ describe("recording", () => {
     expect(within(dialog).getByText("Resume This Session?")).toBeTruthy();
     expect(within(dialog).getByText(/1 part header repaired/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Resume Recording" }));
-    await waitFor(() => expect(calls).toContain("recover_session"));
+    await waitFor(() => expect(calls).toContain("recover_and_queue"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 

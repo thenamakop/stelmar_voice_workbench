@@ -195,7 +195,7 @@ export const stopSession = () => invoke<SessionStopped>("stop_session");
 export const recorderSnapshot = () => invoke<Snapshot>("recorder_snapshot");
 export const recoveryList = () => invoke<RecoveryList>("recovery_list");
 export const recoverSession = (dir: string, action: "resume" | "close") =>
-  invoke<SessionInfo | null>("recover_session", { dir, action });
+  invoke<SessionInfo | null>("recover_and_queue", { dir, action });
 
 /** Subscribes to recorder, mirror and display events for the life of the page. */
 export function subscribeEvents(onEvent: (event: AppEvent) => void): Promise<void> {
@@ -569,3 +569,72 @@ export const setLanguageLock = (lang: string | null, audioMs: number) =>
   invoke<void>("set_language_lock", { lang, audioMs });
 export const sessionTranscript = (session: string, revision?: string) =>
   invoke<QueueSegment[]>("session_transcript", { session, revision: revision ?? null });
+
+// ---- Sessions screen (Phase 6a) -----------------------------------------------------------------------
+// Shape follows src-tauri/src/sessions.rs (SessionRow).
+
+export type SessionStateName =
+  "recording" | "interrupted" | "recorded" | "transcribing" | "transcribed" | "reviewed" | "unknown";
+
+export interface SessionRow {
+  /** Absolute folder (Review and export open the session from it). */
+  dir: string;
+  /** The queue's key: "2027-02-08/hall-a__talk", or the folder name for an imported session. */
+  name: string;
+  programme_id: string | null;
+  title: string;
+  hall: string | null;
+  scheduled: string | null;
+  date_ist: string;
+  opened_at: string;
+  closed_at: string | null;
+  expected_languages: string[];
+  script: HindiUrduScript | null;
+  mode: string;
+  audio_ms: number;
+  parts: number;
+  state: SessionStateName;
+  rolling_cursor_ms: number | null;
+  night: JobStateName | null;
+  faster_machine: string | null;
+  error: string | null;
+}
+
+export const listSessions = () => invoke<SessionRow[]>("list_sessions");
+
+// ---- Backup check (Phase 6a) ------------------------------------------------------------------------
+// Shape follows src-tauri/src/backup.rs (BackupCheck).
+
+export type BackupStateName = "not_set" | "drive_missing" | "checked" | "stopped";
+
+export interface BackupDifference {
+  file: string;
+  kind: "missing_in_backup" | "differs" | "extra_in_backup";
+  primary_sha256: string | null;
+  backup_sha256: string | null;
+}
+
+export interface BackupSessionCheck {
+  name: string;
+  files_checked: number;
+  /** Why the session was left out ("recording now"). */
+  skipped: string | null;
+  /** Why a folder could not be listed; such a session never counts as matching. */
+  error: string | null;
+  differences: BackupDifference[];
+}
+
+export interface BackupCheck {
+  primary_root: string;
+  backup_root: string | null;
+  state: BackupStateName;
+  /** "stopped: a recording started" when a recording ended the check early. */
+  stopped: string | null;
+  checked_at: string;
+  sessions: BackupSessionCheck[];
+  all_match: boolean;
+  files_checked: number;
+  bytes_hashed: number;
+}
+
+export const backupCheck = () => invoke<BackupCheck>("backup_check");

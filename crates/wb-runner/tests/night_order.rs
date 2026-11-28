@@ -43,6 +43,8 @@ impl Events for Quiet {
 #[derive(Default)]
 struct Recorder {
     night_runs: Mutex<Vec<String>>,
+    /// The session text of every unit claim, rolling or night.
+    runs: Mutex<Vec<String>>,
 }
 
 impl UnitExecutor for Recorder {
@@ -57,6 +59,7 @@ impl UnitExecutor for Recorder {
         _cancel: &Cancel,
         _observer: &mut dyn Observer,
     ) -> UnitEnd {
+        self.runs.lock().unwrap().push(claim.job.session.clone());
         if claim.job.revision == "post-2" {
             self.night_runs
                 .lock()
@@ -77,17 +80,22 @@ impl UnitExecutor for Recorder {
 }
 
 fn session(name: &str, dir: &std::path::Path) -> Arc<SessionHandle> {
-    let dir = dir.join(name);
+    session_keyed(name, name, dir)
+}
+
+/// A session whose store holds `stored` as its job text and whose open handle is called `key`.
+fn session_keyed(stored: &str, key: &str, dir: &std::path::Path) -> Arc<SessionHandle> {
+    let dir = dir.join(stored);
     std::fs::create_dir_all(&dir).unwrap();
     let mut q = SessionQueue::open(&dir).unwrap();
     let job = q
-        .ensure_rolling_job(name, serde_json::json!({"hi": "m"}), vec!["hi".into()], 1)
+        .ensure_rolling_job(stored, serde_json::json!({"hi": "m"}), vec!["hi".into()], 1)
         .unwrap();
     q.add_part(1, 0, 200_000, 48_000, &PartPauses::default())
         .unwrap();
     q.plan_units(job, true).unwrap();
     Arc::new(SessionHandle {
-        name: name.into(),
+        name: key.into(),
         queue: Mutex::new(q),
         work_dir: dir.join("work"),
     })
@@ -195,4 +203,33 @@ fn the_nights_of_two_sessions_run_in_the_plans_order_not_the_recording_order() {
         first_runs, second_runs,
         "every unit of the higher-ranked session runs before the other session starts: {order:?}"
     );
+}
+
+/// Phase 6a: the open session is called `2027-02-08/hall-a`, its store (written before the key carried the day) says
+/// `hall-a`. The executor finds the session by the text on the claim, so the claim carries the open session's name.
+#[test]
+fn a_store_written_with_the_bare_folder_name_runs_under_the_open_sessions_key() {
+    let dir = std::env::temp_dir().join(format!("wb-runner-session-key-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = session_keyed("hall-a", "2027-02-08/hall-a", &dir);
+    let exec = Arc::new(Recorder::default());
+    let m = manager(&dir, exec.clone());
+    m.add_session(old.clone());
+    let _slot = m
+        .start_slot(Slot {
+            name: "cpu".into(),
+            device: Device::Cpu,
+        })
+        .unwrap();
+    wait_until("the rolling pass", || {
+        all_done(
+            std::slice::from_ref(&old),
+            wb_queue::store::JobKind::Rolling,
+        )
+    });
+    m.stop();
+    let runs = exec.runs.lock().unwrap().clone();
+    assert!(!runs.is_empty());
+    assert!(runs.iter().all(|s| s == "2027-02-08/hall-a"), "{runs:?}");
 }

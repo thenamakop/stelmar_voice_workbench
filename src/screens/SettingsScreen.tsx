@@ -3,6 +3,7 @@ import { Button, Card, Input, Select, Switch } from "../ds";
 import type { ToastTone } from "../ds";
 import type { Recorder } from "../recording/useRecorder";
 import { MainWithSide, Note, Overline, PageHead } from "../shell/layout";
+import { BackupCard } from "./BackupCard";
 
 // Settings. Phase 1 wires the folders (recordings and backup); the rest is wired in the phase that
 // needs it. Folders are typed as full paths: a folder picker would need a Tauri plugin, and the
@@ -92,6 +93,7 @@ export function SettingsScreen({ recorder, notify }: SettingsScreenProps) {
               disabled
             />
           </Card>
+          <BackupCard recording={recording} notify={notify} />
           <Card style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <Overline>Scheduler</Overline>
             <Switch label="Pause post-processing on battery power" checked disabled />

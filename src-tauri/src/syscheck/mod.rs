@@ -271,6 +271,44 @@ pub async fn start_recording(
     blocking("start_recording", move || start_with_mode(&app, request)).await
 }
 
+#[tauri::command]
+pub async fn recover_and_queue(
+    app: AppHandle,
+    dir: String,
+    action: recording::RecoverAction,
+) -> Result<Option<crate::state::SessionInfo>, String> {
+    blocking("recover_and_queue", move || {
+        recover_with_queue(&app, &dir, action)
+    })
+    .await
+}
+
+/// Resumes or closes a session a crash left open, then tells the queue (phase 6a). `recording::recover_blocking` only
+/// reopens the recorder, so a resumed recording was never registered and not transcribed until the next restart; a
+/// closed one waited for the next restart too.
+pub fn recover_with_queue(
+    app: &AppHandle,
+    dir: &str,
+    action: recording::RecoverAction,
+) -> Result<Option<crate::state::SessionInfo>, String> {
+    let info = recording::recover_blocking(app, dir, action)?;
+    match (&info, action) {
+        (Some(info), _) => {
+            // The options the session was started with sit in its folder (the start request is gone).
+            let dir = PathBuf::from(&info.dir);
+            let (languages, script) = if dir.join("start-options.json").is_file() {
+                crate::queue::read_expected_languages(&dir)
+            } else {
+                (info.expected_languages.clone(), None)
+            };
+            crate::queue::on_session_started(app, &info.dir, &languages, script.as_deref());
+        }
+        (None, recording::RecoverAction::Close) => crate::queue::resume_closed_session(app, dir),
+        (None, recording::RecoverAction::Resume) => {}
+    }
+    Ok(info)
+}
+
 /// Starts a recording. The recording comes first (AGENTS.md non-negotiable 2): a system check that is
 /// running is cancelled at once (its profile is saved as partial, with the cells done so far) and the
 /// recorder starts without waiting for anything else.

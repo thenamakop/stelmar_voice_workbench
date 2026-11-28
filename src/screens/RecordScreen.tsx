@@ -30,6 +30,7 @@ import { liveUnavailableReason } from "./liveReason";
 import { transcriptionRows } from "../system/view";
 import { SegmentText } from "./SegmentText";
 import { StartSessionDialog } from "./StartSessionDialog";
+import { useStartSession } from "../recording/useStartSession";
 import { NoEngineBanner, useRegistry } from "./RegistrySections";
 
 // Record screen per design/mockups/record-only.html. Input, meter, recording state, the parts strip
@@ -344,19 +345,14 @@ function SegmentRows({ segments }: { segments: QueueSegment[] }) {
 
 export function RecordScreen({ hasProfile, recorder, capability, queue }: RecordScreenProps) {
   const [tab, setTab] = useState("transcript");
-  const [startOpen, setStartOpen] = useState(false);
   const { snapshot, level, inputs, settings, busy } = recorder;
+  const start = useStartSession(recorder, capability);
+  const { deviceId, setDeviceId } = start;
   const registry = useRegistry();
   const session = snapshot?.session ?? null;
   const rec = snapshot?.recorder ?? null;
   const mirror = snapshot?.mirror ?? null;
   const recording = !!session;
-
-  // The operator's choice, else the last device used, else the first input (the default).
-  const [chosenDevice, setDeviceId] = useState("");
-  const deviceId = inputs.some((d) => d.id === chosenDevice)
-    ? chosenDevice
-    : ((inputs.find((d) => d.id === settings?.last_device_id) ?? inputs[0])?.id ?? "");
 
   const state = rec?.state ?? (recording ? "recording" : "stopped");
   const overline = !recording
@@ -473,11 +469,7 @@ export function RecordScreen({ hasProfile, recorder, capability, queue }: Record
                 Stop Session
               </Button>
             ) : (
-              <Button
-                iconLeft="circle"
-                disabled={busy || inputs.length === 0}
-                onClick={() => setStartOpen(true)}
-              >
+              <Button iconLeft="circle" disabled={busy || inputs.length === 0} onClick={() => start.open()}>
                 Start Session
               </Button>
             )}
@@ -567,7 +559,7 @@ export function RecordScreen({ hasProfile, recorder, capability, queue }: Record
               </div>
               <KeyValue
                 rows={[
-                  ...transcriptionRows(capability.view?.capability).map(
+                  ...transcriptionRows(capability.view?.capability, session?.expected_languages).map(
                     ([k, v]) => [k, v, { mono: k === "Speed" }] as [string, string, { mono?: boolean }],
                   ),
                   ...(shownName
@@ -614,8 +606,9 @@ export function RecordScreen({ hasProfile, recorder, capability, queue }: Record
           value={tab}
           onChange={setTab}
           items={[
-            { value: "transcript", label: "Transcript" },
-            { value: "bookmarks", label: "Bookmarks" },
+            { value: "transcript", label: "Transcript", meta: String(segments.length) },
+            // Nothing writes bookmarks until Review (Phase 6b), so the count is 0.
+            { value: "bookmarks", label: "Bookmarks", meta: "0" },
             { value: "speakers", label: "Speakers" },
           ]}
         />
@@ -715,30 +708,7 @@ export function RecordScreen({ hasProfile, recorder, capability, queue }: Record
           )}
         </div>
       </MainWithSide>
-      <StartSessionDialog
-        open={startOpen}
-        onClose={() => setStartOpen(false)}
-        inputs={inputs}
-        deviceId={deviceId}
-        onDevice={setDeviceId}
-        busy={busy}
-        checkRunning={capability.running}
-        profileKey={capability.view?.capability?.created_at ?? "none"}
-        onStart={(choice) => {
-          void recorder
-            .start({
-              title: choice.title,
-              hall: choice.hall || null,
-              device_id: deviceId || null,
-              expected_languages: choice.expected_languages,
-              mode: choice.mode,
-              hindi_urdu_script: choice.hindi_urdu_script,
-            })
-            .then((ok) => {
-              if (ok) setStartOpen(false);
-            });
-        }}
-      />
+      <StartSessionDialog key={start.serial} {...start.dialogProps} />
     </>
   );
 }

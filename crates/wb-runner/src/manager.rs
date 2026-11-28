@@ -511,7 +511,10 @@ impl Manager {
         let (i, _) = best?;
         let session = sessions.get(i)?.clone();
         let now = (self.cfg.clock_ms)();
-        let claim = lock(&session.queue).claim(device, now).ok().flatten()?;
+        let mut claim = lock(&session.queue).claim(device, now).ok().flatten()?;
+        // The executor finds the session by this text; a store written before the key carried the day holds the bare
+        // folder name (Phase 6a). Memory only: the database is not rewritten.
+        claim.job.session.clone_from(&session.name);
         Some((session, claim))
     }
 

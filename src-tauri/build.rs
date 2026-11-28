@@ -11,7 +11,7 @@ const COMMANDS: &[&str] = &[
     "subscribe_events",
     "recorder_snapshot",
     "recovery_list",
-    "recover_session",
+    "recover_and_queue",
     "list_engines",
     "recheck_registry",
     "get_capability",
@@ -27,6 +27,8 @@ const COMMANDS: &[&str] = &[
     "set_language_lock",
     "import_session",
     "session_transcript",
+    "backup_check",
+    "list_sessions",
 ];
 
 fn main() {

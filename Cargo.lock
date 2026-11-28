@@ -3437,6 +3437,7 @@ name = "stelmar-voice-workbench"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

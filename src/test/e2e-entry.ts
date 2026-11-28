@@ -7,9 +7,11 @@
 // &partial=<fixture name> (a partial check kept apart from the complete profile);
 // &check=running (a system check is running right now);
 // &queue=busy|paused|unavailable (the post-processing queue; default: empty);
+// &sessions=mixed|error (what list_sessions finds; default: an empty recordings folder);
+// &backup=diff|stopped|unset|missing (what backup_check answers; default: every file matches);
 // &engines=none (every speech engine renamed away: list_engines finds none).
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { bridge } from "./mockBridge";
+import { BACKUP_DIFF, BACKUP_MATCH, BACKUP_STOPPED, MIXED_SESSIONS, bridge } from "./mockBridge";
 import type { MockQueue, MockState } from "./mockBridge";
 
 const params = new URLSearchParams(window.location.search);
@@ -24,6 +26,25 @@ mockIPC(
     fingerprintChange: params.get("fingerprint") === "changed" ? ["the graphics driver changed"] : undefined,
     queue: (params.get("queue") ?? "none") as MockQueue,
     engines: params.get("engines") === "none" ? "none" : "present",
+    sessions:
+      params.get("sessions") === "mixed"
+        ? MIXED_SESSIONS
+        : params.get("sessions") === "error"
+          ? new Error("the recordings folder could not be opened")
+          : [],
+    backup:
+      {
+        diff: BACKUP_DIFF,
+        stopped: BACKUP_STOPPED,
+        unset: {
+          ...BACKUP_MATCH,
+          backup_root: null,
+          state: "not_set" as const,
+          all_match: false,
+          sessions: [],
+        },
+        missing: { ...BACKUP_MATCH, state: "drive_missing" as const, all_match: false, sessions: [] },
+      }[params.get("backup") ?? ""] ?? BACKUP_MATCH,
   }),
 );
 

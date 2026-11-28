@@ -32,7 +32,7 @@ impl JobKind {
             JobKind::Import => "import",
         }
     }
-    fn parse(s: &str) -> Result<Self> {
+    pub(crate) fn parse(s: &str) -> Result<Self> {
         Ok(match s {
             "rolling" => JobKind::Rolling,
             "night" => JobKind::Night,
@@ -66,7 +66,7 @@ impl JobState {
             JobState::Parked => "parked",
         }
     }
-    fn parse(s: &str) -> Result<Self> {
+    pub(crate) fn parse(s: &str) -> Result<Self> {
         Ok(match s {
             "queued" => JobState::Queued,
             "running" => JobState::Running,

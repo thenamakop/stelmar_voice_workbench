@@ -223,8 +223,14 @@ export function verdictLines(cap: Capability): string[] {
     .filter((line) => line.length > 0);
 }
 
-/** The Record screen's Transcription card: devices, speed and threads from the saved profile. */
-export function transcriptionRows(cap: Capability | null | undefined): [string, string][] {
+/**
+ * The Record screen's Transcription card: devices, speed and threads from the saved profile. The Speed row lists only
+ * the session's own languages (English and Hindi when no session is open), so it fits one line in the side card.
+ */
+export function transcriptionRows(
+  cap: Capability | null | undefined,
+  languages: readonly string[] = ["en", "hi"],
+): [string, string][] {
   const config = cap?.decision.config;
   if (!cap || !config) {
     return [
@@ -234,10 +240,16 @@ export function transcriptionRows(cap: Capability | null | undefined): [string, 
     ];
   }
   // A no-break space keeps "UR" and its speed on one line in the narrow side card.
+  // Where the check chose the Hinglish model, Hindi sessions run on it, so its speed is the one shown (the queue and the
+  // Start Session dialog follow the same rule).
+  // shortcut: that speed is the check's Hindi cell, a little over a Hindi-only run; fine for a side card.
+  const h = cap.decision.hinglish;
+  const hinglish = h.ok && h.model && h.rtf != null && !languages.includes("ur") ? h.rtf : null;
   const speeds = (["en", "hi", "ur"] as const)
+    .filter((l) => languages.includes(l))
     .map((l) => {
-      const r = cap.decision.languages[l]?.rolling;
-      return r ? `${l.toUpperCase()}\u00a0${times(r.rtf)}` : null;
+      const rtf = l === "hi" && hinglish !== null ? hinglish : cap.decision.languages[l]?.rolling?.rtf;
+      return rtf === undefined ? null : `${l.toUpperCase()}\u00a0${times(rtf)}`;
     })
     .filter((s): s is string => s !== null);
   return [

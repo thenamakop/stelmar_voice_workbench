@@ -23,6 +23,13 @@ A Sessions screen seeded from the STELMAR programme, a Review editor synced with
    - Font sizes 17 and 19 px are not in `design/tokens/typography.css`: use the token sizes (the token files are frozen; ask before adding one).
    - Copy: write "needs 1.00×" as the mockup does, and say the "FASTER" sentence once.
 
+## 6b carry-overs from 6a (PR #14, owner's review of 29 Nov 2026)
+Phase 6 is split into 6a (Sessions screen, restart fixes, backup check; PR #14) and 6b (Review, exports, archive). 6b starts with these:
+- **A night job closed as "not needed on this profile" must not show as "parked".** 6a parks it (the queue has no "not needed" state) with the note "night pass not needed on this profile"; the Sessions row (`Night pass: parked`) and the Queue screen show the word "parked", which reads like a failure that needs the user. Show "not needed" on both, from the job's note, and keep "parked" for jobs that really need the user. Test it on the view functions and the Queue and Sessions screens.
+- **The design-consistency-reviewer's two lows on the Start Session dialog:** the slot line's `fontSize: 13` is a raw number (the nearest token, `--fs-caption`, is 12; the mockup's slot line is 13: pick one and say so in a comment), and raw spacing numbers (`marginTop: 4`, `marginBottom: 8`) like the rest of the file; move the file to spacing tokens or leave it as the file's convention, in one commit.
+- **`src-tauri/src/gate.rs` still calls `recording::recover_blocking` directly**, so the laptop kill gates do not exercise `syscheck::recover_and_queue` (the crash Resume and Close path that registers a session with the queue). Make the gate call the same function before the laptop kill gates are repeated on the laptops (GATES, 29 Nov 2026).
+- Lows from the 6a audits that 6b may pick up: no unit test of `night_step`'s redo path (needs a running app), the Queue and Sessions wording for a closed night job (first item), UNC recordings roots, the backup check using the current roots, hashing thread priority, the stale `recover_session.toml` and the old `recording::recover_session` command still in the frozen `recording.rs` (not in the handler list).
+
 ## Verification
 - End to end (Rust integration tests plus Playwright with `mockIPC`): record, rolling pass, night pass, edit, restart; edits and revisions are intact.
 - SRT and VTT files parse with a parser test and play with the WAV in VLC (a person checks one file per language).
