@@ -559,9 +559,10 @@ export function RecordScreen({ hasProfile, recorder, capability, queue }: Record
               </div>
               <KeyValue
                 rows={[
-                  ...transcriptionRows(capability.view?.capability).map(
-                    ([k, v]) => [k, v, { mono: k === "Speed" }] as [string, string, { mono?: boolean }],
-                  ),
+                  ...transcriptionRows(
+                    capability.view?.capability,
+                    session ? sessionLanguages(session.expected_languages) : undefined,
+                  ).map(([k, v]) => [k, v, { mono: k === "Speed" }] as [string, string, { mono?: boolean }]),
                   ...(shownName
                     ? ([["Behind the room", behindText(behind), { mono: true }]] as [
                         string,
@@ -606,8 +607,9 @@ export function RecordScreen({ hasProfile, recorder, capability, queue }: Record
           value={tab}
           onChange={setTab}
           items={[
-            { value: "transcript", label: "Transcript" },
-            { value: "bookmarks", label: "Bookmarks" },
+            { value: "transcript", label: "Transcript", meta: String(segments.length) },
+            // Nothing writes bookmarks until Review (Phase 6b), so the count is 0.
+            { value: "bookmarks", label: "Bookmarks", meta: "0" },
             { value: "speakers", label: "Speakers" },
           ]}
         />

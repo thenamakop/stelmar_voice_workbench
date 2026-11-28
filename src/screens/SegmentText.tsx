@@ -16,9 +16,9 @@ const FONT: Record<Script, string> = {
 };
 
 const BLOCK: Record<Script, CSSProperties> = {
-  latin: { fontSize: 17, lineHeight: px(28) },
-  devanagari: { fontSize: 18, lineHeight: "var(--lh-devanagari)" },
-  arabic: { fontSize: 19, lineHeight: "var(--lh-urdu)" },
+  latin: { fontSize: "var(--fs-body-lg)", lineHeight: px(28) },
+  devanagari: { fontSize: "var(--fs-body-lg)", lineHeight: "var(--lh-devanagari)" },
+  arabic: { fontSize: "var(--fs-body-lg)", lineHeight: "var(--lh-urdu)" },
 };
 
 const LANG: Record<Script, string> = { latin: "en", devanagari: "hi", arabic: "ur" };

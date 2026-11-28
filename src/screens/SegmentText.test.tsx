@@ -8,6 +8,12 @@ function block(text: string, mixed = false): HTMLElement {
 }
 
 describe("SegmentText", () => {
+  it("sizes every script from the body-large type token", () => {
+    for (const text of ["Good afternoon.", "आज हम बात करेंगे।", "اس مطالعے میں ہم نے"]) {
+      expect(block(text).style.fontSize).toBe("var(--fs-body-lg)");
+    }
+  });
+
   it("draws English in the Latin font with no direction override", () => {
     const el = block("Good afternoon, and welcome.");
     expect(el.getAttribute("lang")).toBe("en");
