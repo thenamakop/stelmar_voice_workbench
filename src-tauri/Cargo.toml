@@ -55,5 +55,9 @@ windows = { workspace = true, features = [
   "Win32_System_Registry",
 ] }
 
+[dev-dependencies]
+# Tests only: a second connection that holds the transcript database busy (the same version wb-queue compiles in).
+rusqlite = { version = "0.37", features = ["bundled"] }
+
 [lints]
 workspace = true

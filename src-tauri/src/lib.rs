@@ -16,6 +16,7 @@ mod queue;
 // system check first); this file stays byte-identical to the Phase 1 gate build, so its old command is unused.
 #[allow(dead_code)]
 mod recording;
+mod sessions;
 mod settings;
 mod state;
 mod syscheck;
@@ -175,6 +176,7 @@ pub fn run() -> Result<(), RunError> {
             queue::set_language_lock,
             queue::import_session,
             queue::session_transcript,
+            sessions::list_sessions,
         ])
         .build(tauri::generate_context!())?;
     app.run(|_handle, event| {

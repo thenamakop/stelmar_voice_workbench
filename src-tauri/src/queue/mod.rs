@@ -1555,6 +1555,28 @@ fn state_name(s: JobState) -> &'static str {
 }
 
 impl Queue {
+    /// The jobs of every session the queue has open, by folder: the Sessions screen takes these from the queue and reads
+    /// no database file for such a session (the queue is its only writer).
+    pub fn open_job_summaries(
+        &self,
+    ) -> std::collections::HashMap<PathBuf, Vec<wb_queue::peek::JobSummary>> {
+        plock(&self.open)
+            .iter()
+            .filter_map(|s| {
+                let jobs = plock(&s.handle.queue).jobs().ok()?;
+                let jobs = jobs
+                    .iter()
+                    .map(|j| wb_queue::peek::JobSummary {
+                        kind: j.kind,
+                        state: j.state,
+                        cursor_ms: j.cursor_ms,
+                    })
+                    .collect();
+                Some((s.dir.clone(), jobs))
+            })
+            .collect()
+    }
+
     pub fn snapshot(&self) -> QueueSnapshot {
         let mut rows = Vec::new();
         let mut seconds = Vec::new();
