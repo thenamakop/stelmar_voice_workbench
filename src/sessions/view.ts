@@ -1,0 +1,86 @@
+// Pure helpers for the Sessions screen: the programme joined to what the recordings folder holds. Nothing here touches
+// the bridge, so each rule is tested on its own (view.test.ts).
+import type { BadgeTone } from "../ds";
+import type { SessionRow, SessionStateName } from "../ipc";
+
+export interface ProgrammeSession {
+  id: string;
+  day: string;
+  date: string;
+  start: string;
+  end: string;
+  kind: string | null;
+  title: string;
+  venue: string;
+  transcribe?: boolean;
+  languages?: string[];
+  parallel?: boolean;
+}
+
+export const STATE_LABEL: Record<SessionStateName | "not_started", string> = {
+  not_started: "Not Started",
+  recording: "Recording",
+  interrupted: "Needs Recovery",
+  recorded: "Recorded",
+  transcribing: "Transcribing",
+  transcribed: "Transcribed",
+  reviewed: "Reviewed",
+  unknown: "Unknown",
+};
+
+export const STATE_TONE: Record<SessionStateName | "not_started", BadgeTone> = {
+  not_started: "neutral",
+  recording: "danger",
+  interrupted: "warning",
+  recorded: "info",
+  transcribing: "info",
+  transcribed: "success",
+  reviewed: "award",
+  unknown: "neutral",
+};
+
+/** The newest session first (opened_at is RFC 3339 with the IST offset, so text order is time order). */
+export function newestFirst(rows: SessionRow[]): SessionRow[] {
+  return [...rows].sort((a, b) => b.opened_at.localeCompare(a.opened_at));
+}
+
+export interface ProgrammeLine {
+  item: ProgrammeSession;
+  /** Recordings made for this item, newest first. A parallel item has one per hall. */
+  recorded: SessionRow[];
+}
+
+export interface DayGroup {
+  lines: ProgrammeLine[];
+  /** Recordings of this day that belong to no programme item (New Session, or an item the programme no longer lists). */
+  other: SessionRow[];
+}
+
+/** The programme items of one day with their recordings, and the day's recordings that match no item. */
+export function groupDay(
+  items: ProgrammeSession[],
+  rows: SessionRow[],
+  day: { date: string; day: string },
+): DayGroup {
+  const ofDay = items.filter((i) => i.day === day.day);
+  const known = new Set(items.map((i) => i.id));
+  const lines = ofDay.map((item) => ({
+    item,
+    recorded: newestFirst(rows.filter((r) => r.programme_id === item.id)),
+  }));
+  const other = newestFirst(
+    rows.filter((r) => r.date_ist === day.date && (!r.programme_id || !known.has(r.programme_id))),
+  );
+  return { lines, other };
+}
+
+/** A recording's status as the row's Badge shows it. */
+export function statusOf(row: SessionRow | undefined): { label: string; tone: BadgeTone; dot: boolean } {
+  const state: SessionStateName | "not_started" = row ? row.state : "not_started";
+  return { label: STATE_LABEL[state], tone: STATE_TONE[state], dot: state === "recording" };
+}
+
+/** "10:05" from an IST RFC 3339 time. */
+export function clockOf(rfc3339: string): string {
+  return rfc3339.slice(11, 16);
+}

@@ -228,7 +228,15 @@ function Screen({
 }) {
   switch (route) {
     case "sessions":
-      return <SessionsScreen />;
+      return (
+        <SessionsScreen
+          recorder={recorder}
+          capability={capability}
+          queue={queue}
+          notify={notify}
+          onNavigate={onNavigate}
+        />
+      );
     case "record":
       return (
         <RecordScreen hasProfile={hasProfile} recorder={recorder} capability={capability} queue={queue} />

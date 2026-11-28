@@ -61,7 +61,7 @@ test("Record screen renders Inter, IBM Plex Mono, Devanagari and Nastaliq from l
   const remote = watchRequests(page);
   await page.goto("/e2e/index.html?profile=present");
   await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
-  await page.getByRole("button", { name: "Record" }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
   await expect(page.getByRole("heading", { name: "No Session Open" })).toBeVisible();
   await fontsReady(page);
 
@@ -154,7 +154,7 @@ test("crash recovery offers Resume and Close (screenshot)", async ({ page }) => 
 test("Start Session dialog (screenshot)", async ({ page }) => {
   const remote = watchRequests(page);
   await page.goto("/e2e/index.html?profile=present");
-  await page.getByRole("button", { name: "Record" }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
   await page.getByRole("button", { name: "Start Session" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await fontsReady(page);

@@ -1,0 +1,250 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { useQueue } from "../queue/useQueue";
+import { useRecorder } from "../recording/useRecorder";
+import type { SessionRow } from "../ipc";
+import type { ProgrammeSession } from "../sessions/view";
+import { useCapability } from "../system/useCapability";
+import { bridge } from "../test/mockBridge";
+import type { MockOptions } from "../test/mockBridge";
+import { SessionsScreen } from "./SessionsScreen";
+
+const PROGRAMME: ProgrammeSession[] = [
+  {
+    id: "d1-urdu",
+    day: "Day 1",
+    date: "2027-02-08",
+    start: "10:00",
+    end: "11:00",
+    kind: "Talk",
+    title: "Urdu Poetry Hour",
+    venue: "Audi 2",
+    transcribe: true,
+    languages: ["en", "ur"],
+  },
+  {
+    id: "d1-hindi",
+    day: "Day 1",
+    date: "2027-02-08",
+    start: "11:00",
+    end: "12:00",
+    kind: "Talk",
+    title: "Hindi Panel",
+    venue: "Audi 3",
+    transcribe: true,
+    languages: ["en", "hi"],
+  },
+  {
+    id: "d1-parallel",
+    day: "Day 1",
+    date: "2027-02-08",
+    start: "14:00",
+    end: "15:00",
+    kind: "Talk",
+    title: "Parallel Track",
+    venue: "Seminar Halls",
+    transcribe: true,
+    languages: ["en", "hi"],
+    parallel: true,
+  },
+];
+
+function row(over: Partial<SessionRow>): SessionRow {
+  return {
+    dir: "D:\\rec\\2027-02-08\\x",
+    name: "2027-02-08/x",
+    programme_id: null,
+    title: "x",
+    hall: null,
+    scheduled: null,
+    date_ist: "2027-02-08",
+    opened_at: "2027-02-08T10:00:03+05:30",
+    closed_at: "2027-02-08T11:00:00+05:30",
+    expected_languages: ["en", "hi"],
+    script: "devanagari",
+    mode: "record_post",
+    audio_ms: 3_600_000,
+    parts: 6,
+    state: "transcribed",
+    rolling_cursor_ms: 3_600_000,
+    night: null,
+    faster_machine: null,
+    error: null,
+    ...over,
+  };
+}
+
+function Harness({ onNavigate = () => {} }: { onNavigate?: () => void }) {
+  const notify = vi.fn();
+  const recorder = useRecorder(notify);
+  const capability = useCapability(recorder.subscribeCheck, notify);
+  const queue = useQueue(recorder.subscribeQueue, notify);
+  return (
+    <SessionsScreen
+      recorder={recorder}
+      capability={capability}
+      queue={queue}
+      notify={notify}
+      onNavigate={onNavigate}
+      programme={PROGRAMME}
+    />
+  );
+}
+
+/** Mounts the screen over the mock bridge; `started` collects the arguments of every start_recording. */
+function mount(opts: MockOptions = {}, onNavigate?: () => void) {
+  const handler = bridge({ capability: "tier-c-low", state: "idle", calls: [], ...opts });
+  const started: unknown[] = [];
+  mockIPC((cmd, args) => {
+    if (cmd === "start_recording") started.push(args);
+    return handler(cmd, args);
+  });
+  const view = render(<Harness onNavigate={onNavigate} />);
+  return { started, view };
+}
+
+describe("Sessions: starting from a row", () => {
+  it("opens the dialog on Urdu in Nastaliq for an Urdu row, with that row's title and hall", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Start recording: Urdu Poetry Hour" }));
+    const dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByLabelText(/Session title/) as HTMLInputElement).value).toBe(
+      "Urdu Poetry Hour",
+    );
+    expect((within(dialog).getByLabelText(/Hall/) as HTMLInputElement).value).toBe("Audi 2");
+    expect((within(dialog).getByRole("radio", { name: /Nastaliq/ }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("does not keep the previous row's languages when another row opens the dialog", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Start recording: Urdu Poetry Hour" }));
+    const first = await screen.findByRole("dialog");
+    expect((within(first).getByRole("radio", { name: /Nastaliq/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Start recording: Hindi Panel" }));
+    const second = await screen.findByRole("dialog");
+    expect((within(second).getByLabelText(/Session title/) as HTMLInputElement).value).toBe("Hindi Panel");
+    expect((within(second).getByRole("radio", { name: /Devanagari/ }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+  });
+
+  it("sends the programme id and the scheduled time, then goes to the Record screen", async () => {
+    const navigate = vi.fn();
+    const { started } = mount({}, navigate);
+    fireEvent.click(await screen.findByRole("button", { name: "Start recording: Hindi Panel" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start Recording" }));
+    await waitFor(() => expect(started).toHaveLength(1));
+    const request = (started[0] as { request: Record<string, unknown> }).request;
+    expect(request.programme_id).toBe("d1-hindi");
+    expect(request.scheduled).toBe("2027-02-08T11:00:00+05:30");
+    expect(request.title).toBe("Hindi Panel");
+    expect(request.expected_languages).toEqual(["en", "hi"]);
+    await waitFor(() => expect(navigate).toHaveBeenCalled());
+  });
+
+  it("opens a parallel row with the Hall field empty", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Start recording: Parallel Track" }));
+    const dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByLabelText(/Hall/) as HTMLInputElement).value).toBe("");
+  });
+
+  it("New Session opens the dialog with the defaults", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: /New Session/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByLabelText(/Session title/) as HTMLInputElement).value).toBe(
+      "Unscheduled Session",
+    );
+    expect((within(dialog).getByRole("radio", { name: /Devanagari/ }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+  });
+
+  it("switches every Start button off while a session is recording", async () => {
+    mount({ state: "recording" });
+    await waitFor(() => {
+      const buttons = screen.getAllByRole("button", { name: /^Start recording:/ });
+      expect(buttons.length).toBeGreaterThan(0);
+      expect(buttons.every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    });
+    expect((screen.getByRole("button", { name: /New Session/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("Sessions: what the folder holds", () => {
+  it("shows a status Badge per row, and Not Started where nothing was recorded", async () => {
+    mount({
+      sessions: [
+        row({
+          programme_id: "d1-hindi",
+          title: "Hindi Panel",
+          state: "transcribing",
+          name: "2027-02-08/hindi",
+        }),
+      ],
+    });
+    expect(await screen.findByText("Transcribing")).toBeTruthy();
+    expect(screen.getAllByText("Not Started").length).toBeGreaterThan(0);
+  });
+
+  it("lists a parallel item's recordings one per hall", async () => {
+    mount({
+      sessions: [
+        row({
+          programme_id: "d1-parallel",
+          title: "Parallel Track",
+          hall: "Hall A",
+          dir: "D:\\rec\\a",
+          state: "transcribed",
+        }),
+        row({
+          programme_id: "d1-parallel",
+          title: "Parallel Track",
+          hall: "Hall B",
+          dir: "D:\\rec\\b",
+          state: "recorded",
+        }),
+      ],
+    });
+    expect(await screen.findByText("Hall A")).toBeTruthy();
+    expect(screen.getByText("Hall B")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start recording: Parallel Track" }).textContent).toContain(
+      "Start in a Hall",
+    );
+  });
+
+  it("lists a recording that matches no programme item under Other sessions", async () => {
+    mount({ sessions: [row({ title: "Hallway Chat", programme_id: null })] });
+    expect(await screen.findByText("Other sessions")).toBeTruthy();
+    expect(screen.getByText("Hallway Chat")).toBeTruthy();
+  });
+
+  it("says so when the recordings folder is empty", async () => {
+    mount({ sessions: [] });
+    expect(await screen.findByText(/No recordings are in the recordings folder yet/)).toBeTruthy();
+  });
+
+  it("keeps the programme and offers Try Again when the folder cannot be read", async () => {
+    mount({ sessions: new Error("the recordings folder is gone") });
+    expect(await screen.findByText(/could not be read: .*the recordings folder is gone/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try Again" })).toBeTruthy();
+    expect(screen.getByText("Urdu Poetry Hour")).toBeTruthy();
+  });
+});
+
+describe("Sessions: refresh", () => {
+  it("reads the folder only while the screen is shown", async () => {
+    const calls: string[] = [];
+    const { view } = mount({ calls, sessions: [] });
+    await waitFor(() => expect(calls.filter((c) => c === "list_sessions").length).toBeGreaterThan(0));
+    view.unmount();
+    const seen = calls.filter((c) => c === "list_sessions").length;
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(calls.filter((c) => c === "list_sessions").length).toBe(seen);
+  });
+});

@@ -92,7 +92,7 @@ test("editable field: Urdu and mixed text type, select, copy and move the caret 
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const remote = watchRequests(page);
   await page.goto(`/e2e/index.html?${CAP}`);
-  await page.getByRole("button", { name: "Record" }).click();
+  await page.getByRole("button", { name: "Record", exact: true }).click();
   await page.getByRole("button", { name: "Start Session" }).click();
   const title = page.getByLabel("Session title");
   const hall = page.getByLabel("Hall");

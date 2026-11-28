@@ -16,6 +16,7 @@ import type {
   SavedCheck,
   SessionInfo,
   Settings,
+  SessionRow,
   Snapshot,
 } from "../ipc";
 import { planFor, profile, safeDefaults } from "./profiles";
@@ -41,6 +42,8 @@ export interface MockOptions {
   partialCapability?: string;
   /** What `queue_snapshot` answers; default "none" (an empty queue). */
   queue?: MockQueue;
+  /** What `list_sessions` answers: the recordings in the folder, or an error. Default: an empty folder. */
+  sessions?: SessionRow[] | Error;
   /** Commands seen, in order (for assertions). */
   calls?: string[];
 }
@@ -407,6 +410,9 @@ export function bridge(opts: MockOptions = {}) {
         }
         return null;
       }
+      case "list_sessions":
+        if (opts.sessions instanceof Error) throw opts.sessions;
+        return opts.sessions ?? [];
       case "queue_snapshot":
         if (opts.queue === "unavailable")
           throw new Error("Post-processing is not available: no engines or models were found.");

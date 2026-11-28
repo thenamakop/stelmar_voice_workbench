@@ -569,3 +569,35 @@ export const setLanguageLock = (lang: string | null, audioMs: number) =>
   invoke<void>("set_language_lock", { lang, audioMs });
 export const sessionTranscript = (session: string, revision?: string) =>
   invoke<QueueSegment[]>("session_transcript", { session, revision: revision ?? null });
+
+// ---- Sessions screen (Phase 6a) -----------------------------------------------------------------------
+// Shape follows src-tauri/src/sessions.rs (SessionRow).
+
+export type SessionStateName =
+  "recording" | "interrupted" | "recorded" | "transcribing" | "transcribed" | "reviewed" | "unknown";
+
+export interface SessionRow {
+  /** Absolute folder (Review and export open the session from it). */
+  dir: string;
+  /** The queue's key: "2027-02-08/hall-a__talk", or the folder name for an imported session. */
+  name: string;
+  programme_id: string | null;
+  title: string;
+  hall: string | null;
+  scheduled: string | null;
+  date_ist: string;
+  opened_at: string;
+  closed_at: string | null;
+  expected_languages: string[];
+  script: HindiUrduScript | null;
+  mode: string;
+  audio_ms: number;
+  parts: number;
+  state: SessionStateName;
+  rolling_cursor_ms: number | null;
+  night: JobStateName | null;
+  faster_machine: string | null;
+  error: string | null;
+}
+
+export const listSessions = () => invoke<SessionRow[]>("list_sessions");
