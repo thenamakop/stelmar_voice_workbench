@@ -19,6 +19,20 @@ fn is_date_folder(name: &str) -> bool {
             .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
+/// The key of a session in the queue, the IPC and the UI: `2027-02-08/hall-a__talk` for a recorded session, the folder
+/// name alone for an imported one. The folder name alone is not unique (the recorder numbers repeats within one day
+/// only), the date folder above it is what tells two days apart. `src/queue/view.ts` `sessionName` has the same rule.
+pub fn session_key(dir: &Path) -> String {
+    let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+    let Some(folder) = name(dir) else {
+        return "session".to_owned();
+    };
+    match dir.parent().and_then(name) {
+        Some(day) if is_date_folder(&day) => format!("{day}/{folder}"),
+        _ => folder,
+    }
+}
+
 /// A folder is a session when it holds `session.json` or `transcript.db`.
 fn is_session(dir: &Path) -> bool {
     dir.join(SESSION_FILE).is_file() || dir.join(DB_FILE).is_file()
@@ -98,6 +112,30 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Phase 6a: two days with the same hall and title (or an unscheduled session with no hall) gave one key, and the
+    /// queue skipped the second as "already open".
+    #[test]
+    fn two_days_with_the_same_folder_name_get_different_keys() {
+        let a = session_key(Path::new("D:/rec/2027-02-08/unscheduled-session"));
+        let b = session_key(Path::new("D:/rec/2027-02-09/unscheduled-session"));
+        assert_eq!(a, "2027-02-08/unscheduled-session");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn an_imported_session_is_keyed_by_its_folder_name() {
+        assert_eq!(
+            session_key(Path::new("D:/rec/imported-talk")),
+            "imported-talk"
+        );
+        assert_eq!(
+            session_key(Path::new("D:\\rec\\2027-02-08\\talk\\")),
+            "2027-02-08/talk"
+        );
+        // A date-shaped folder with no date parent is a flat import.
+        assert_eq!(session_key(Path::new("D:/rec/2027-02-08")), "2027-02-08");
     }
 
     #[test]

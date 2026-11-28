@@ -423,11 +423,7 @@ impl Queue {
         profile: &ProfileView,
     ) -> Result<(), String> {
         let mut laps = Laps::start();
-        let name = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("session")
-            .to_owned();
+        let name = wb_queue::layout::session_key(&dir);
         if plock(&self.open).iter().any(|s| s.name == name) {
             return Ok(());
         }
@@ -1374,11 +1370,7 @@ pub fn on_session_started(app: &AppHandle, dir: &str, expected: &[String], scrip
         ));
         return;
     }
-    let name = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("session")
-        .to_owned();
+    let name = wb_queue::layout::session_key(&dir);
     laps.lap("profile read");
     match queue.register(dir, &languages, &profile) {
         Ok(()) => {
@@ -1609,7 +1601,9 @@ impl Queue {
                     .unwrap_or_default();
                 rows.push(JobRow {
                     id: j.id,
-                    session: j.session.clone(),
+                    // The open session's key, not the text stored in the database: a store written before the key
+                    // carried the date holds the bare folder name.
+                    session: s.name.clone(),
                     kind: j.kind.as_str().to_owned(),
                     revision: j.revision.clone(),
                     state: state_name(j.state).to_owned(),

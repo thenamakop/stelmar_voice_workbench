@@ -156,7 +156,7 @@ export const RECOVERED: RecoveredSession = {
   quarantined: [],
 };
 
-const SESSION_FOLDER = "seminar-hall-b__parallel-track-sessions-i";
+const SESSION_FOLDER = "2027-02-08/seminar-hall-b__parallel-track-sessions-i";
 
 function job(over: Partial<QueueJob> & Pick<QueueJob, "id" | "session" | "kind" | "state">): QueueJob {
   return {

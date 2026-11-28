@@ -33,7 +33,12 @@ describe("names", () => {
   it("turns a session folder into the title the operator knows", () => {
     expect(sessionLabel("seminar-hall-b__parallel-track-sessions-i")).toBe("Parallel Track Sessions I");
     expect(sessionLabel("D:\\rec\\2027-02-08\\hall__inaugural-session")).toBe("Inaugural Session");
-    expect(sessionName("D:\\rec\\2027-02-08\\hall__x\\")).toBe("hall__x");
+  });
+  it("keys a recorded session by its day and folder, and an imported one by its folder", () => {
+    expect(sessionName("D:\\rec\\2027-02-08\\hall__x\\")).toBe("2027-02-08/hall__x");
+    expect(sessionName("D:\\rec\\2027-02-09\\hall__x")).not.toBe(sessionName("D:\\rec\\2027-02-08\\hall__x"));
+    expect(sessionName("D:\\rec\\imported-talk")).toBe("imported-talk");
+    expect(sessionName("D:\\rec\\2027-02-08")).toBe("2027-02-08");
   });
   it("lists the models of a job by language", () => {
     expect(modelPairs(running)).toEqual([
@@ -77,7 +82,7 @@ describe("progress and the status bar", () => {
 });
 
 describe("parts of the open session", () => {
-  const job = rollingJob(queueSnapshot("busy"), "seminar-hall-b__parallel-track-sessions-i");
+  const job = rollingJob(queueSnapshot("busy"), "2027-02-08/seminar-hall-b__parallel-track-sessions-i");
   it("finds the session's rolling job", () => {
     expect(job?.id).toBe(2);
     expect(rollingJob(queueSnapshot("busy"), "another")).toBeNull();
