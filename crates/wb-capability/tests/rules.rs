@@ -1182,7 +1182,7 @@ fn the_verdict_names_the_kept_model_and_why_the_hinglish_model_was_not_measured(
         d.verdict
             .iter()
             .any(|l| l.contains("The Hinglish model could not be measured in the Quick Check (time ran out).")
-                && l.contains("English+Hindi sessions use medium and large-v3-turbo-q5_0, which can translate Hindi into English.")
+                && l.contains("English + Hindi and Hindi-only sessions use medium and large-v3-turbo-q5_0, or large-v3-turbo-q5_0 alone, which can translate Hindi into English.")
                 && l.contains("Run the Full Check once on this machine (about 95 minutes) to enable it.")),
         "{:#?}",
         d.verdict
@@ -1240,7 +1240,7 @@ fn the_verdict_says_why_the_pair_was_not_measured_when_the_model_alone_was() {
     let d = decide_with(&p, false);
     assert!(
         d.verdict.iter().any(|l| l.contains(
-            "The Hinglish model could not be measured in the Quick Check (time ran out). English+Hindi sessions use"
+            "The Hinglish model could not be measured in the Quick Check (time ran out). English + Hindi and Hindi-only sessions use"
         ) && l.contains("Run the Full Check once on this machine (about 95 minutes) to enable it.")),
         "{:#?}",
         d.verdict
@@ -1541,4 +1541,88 @@ fn a_pick_must_meet_the_bar_with_the_detection_allowance_not_only_on_the_bench_f
             .iter()
             .any(|v| v.contains("detects the language of every chunk"))
     );
+}
+
+fn every_verdict() -> Vec<(&'static str, Vec<String>)> {
+    let skipped = |reason: &str| {
+        let mut p = legion_with_card(8.0, None);
+        p.skipped.push(Skipped {
+            step: SKIPPED_HINGLISH.to_string(),
+            reason: reason.to_string(),
+        });
+        p
+    };
+    let profiles: Vec<(&'static str, Profile)> = vec![
+        ("legion", legion_native()),
+        ("strong igpu", strong_igpu_laptop()),
+        ("emu low", emu_low()),
+        ("emu mid hybrid", emu_mid_hybrid()),
+        ("cpu only", cpu_only_weak()),
+        ("slow igpu", slow_igpu()),
+        ("old pc", old_pc()),
+        ("avx512 crash", avx512_crash()),
+        ("legion with card", legion_with_card(8.0, None)),
+        (
+            "time ran out",
+            skipped("left for the full check: 254 s had passed"),
+        ),
+    ];
+    profiles
+        .into_iter()
+        .map(|(n, p)| (n, decide_with(&p, false).verdict))
+        .collect()
+}
+
+/// Phase 6a (owner, 28 Nov 2026): the sessions the Hinglish sentences are about are English + Hindi and Hindi-only ones.
+#[test]
+fn the_verdict_names_hindi_only_sessions() {
+    for (name, verdict) in every_verdict() {
+        for l in &verdict {
+            assert!(
+                !l.contains("English and Hindi sessions") && !l.contains("English+Hindi sessions"),
+                "{name}: {l}"
+            );
+        }
+    }
+    let lines: Vec<String> = every_verdict().into_iter().flat_map(|(_, v)| v).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("English + Hindi and Hindi-only sessions")),
+        "{lines:#?}"
+    );
+}
+
+/// A required speed is written like the measured one: `1.00×`, never a bare `1.00`.
+#[test]
+fn needs_values_carry_the_times_sign() {
+    for (name, verdict) in every_verdict() {
+        for l in &verdict {
+            for (at, _) in l.match_indices("needs ") {
+                let rest = &l[at + "needs ".len()..];
+                let number: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
+                if !number.is_empty() {
+                    assert!(
+                        rest[number.len()..].starts_with('×'),
+                        "{name}: needs {number} has no times sign: {l}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The "best finished on a faster machine" sentence is said once in a verdict.
+#[test]
+fn the_faster_machine_sentence_appears_at_most_once_per_verdict() {
+    for (name, verdict) in every_verdict() {
+        let all = verdict.join("\n");
+        assert!(
+            all.matches("best finished on a faster machine").count() <= 1,
+            "{name}: {all}"
+        );
+    }
 }

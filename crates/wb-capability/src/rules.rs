@@ -1102,18 +1102,17 @@ fn hinglish_line(
     nm: &NotMeasured<'_>,
 ) -> String {
     const FASTER: &str = "A session that cannot be finished with it here is marked \"best finished on a faster machine\"; if the night runs slower than planned, the sessions not yet started go back to today's models and are marked the same way.";
-    let mut kept: Vec<String> = Vec::new();
-    for lang in [Lang::En, Lang::Hi] {
-        if let Some(r) = languages.get(&lang).and_then(|d| d.rolling.as_ref())
-            && !kept.contains(&r.model)
-        {
-            kept.push(r.model.clone());
-        }
-    }
-    let kept = if kept.is_empty() {
-        "their own models".to_string()
-    } else {
-        kept.join(" and ")
+    let pick = |lang: Lang| {
+        languages
+            .get(&lang)
+            .and_then(|d| d.rolling.as_ref())
+            .map(|r| r.model.clone())
+    };
+    // A Hindi-only session keeps the Hindi pick alone (owner, 28 Nov 2026).
+    let kept = match (pick(Lang::En), pick(Lang::Hi)) {
+        (Some(en), Some(hi)) if en != hi => format!("{en} and {hi}, or {hi} alone"),
+        (Some(m), _) | (None, Some(m)) => m,
+        (None, None) => "their own models".to_string(),
     };
     let with_detector = |model: &str, detector: Option<&str>| match detector {
         Some(d) => format!(
@@ -1124,14 +1123,14 @@ fn hinglish_line(
     if let (Some(model), Some(rtf), Some(hours)) = (h.night_model(), h.rtf, h.night_hours) {
         let model = with_detector(model, h.night_detector());
         return format!(
-            "English and Hindi sessions keep {kept} while recording; the night pass decodes them again with the \
+            "English + Hindi and Hindi-only sessions keep {kept} while recording; the night pass decodes them again with the \
              code-switching (Hinglish) model {model} ({rtf:.2}× real time here, about {hours:.1} h for a day's audio) when that \
              finishes by 08:00. {FASTER}"
         );
     }
     let line = match (h.chosen_model(), h.rtf, h.model.as_deref()) {
         (Some(model), Some(rtf), _) => format!(
-            "English and Hindi sessions use the code-switching (Hinglish) model {} ({rtf:.2}× real time here, needs {:.2}).",
+            "English + Hindi and Hindi-only sessions use the code-switching (Hinglish) model {} ({rtf:.2}× real time here, needs {:.2}×).",
             match h.chosen_detector() {
                 Some(d) => with_detector(model, Some(d)),
                 None => format!("{model} for every chunk"),
@@ -1140,24 +1139,24 @@ fn hinglish_line(
         ),
         (None, Some(rtf), Some(model)) if rtf <= b.rolling_rtf => format!(
             "The code-switching (Hinglish) model does not fit in this computer's free memory ({model}: {rtf:.2}× real time). \
-             English and Hindi sessions keep {kept}, which can write a Hindi sentence as English text; the organiser decides what to do."
+             English + Hindi and Hindi-only sessions keep {kept}, which can write a Hindi sentence as English text; the organiser decides what to do."
         ),
         (None, Some(rtf), Some(model)) => format!(
-            "The code-switching (Hinglish) model is too slow to run on every chunk here ({model}: {rtf:.2}× real time, needs {:.2}). \
-             English and Hindi sessions keep {kept}, which can write a Hindi sentence as English text; the organiser decides what to do.",
+            "The code-switching (Hinglish) model is too slow to run on every chunk here ({model}: {rtf:.2}× real time, needs {:.2}×). \
+             English + Hindi and Hindi-only sessions keep {kept}, which can write a Hindi sentence as English text; the organiser decides what to do.",
             b.rolling_rtf
         ),
         _ if nm.time_ran_out_line(&kept).is_some() => {
             nm.time_ran_out_line(&kept).unwrap_or_default()
         }
         (None, Some(_), None) => format!(
-            "The code-switching (Hinglish) model was not measured on this computer{} (only a model of its size was); English and Hindi \
-             sessions keep {kept}, which can write a Hindi sentence as English text.{}",
+            "The code-switching (Hinglish) model was not measured on this computer{} (only a model of its size was); English + Hindi and \
+             Hindi-only sessions keep {kept}, which can write a Hindi sentence as English text.{}",
             nm.model_why(),
             nm.advice()
         ),
         _ => format!(
-            "The code-switching (Hinglish) model has not been measured on this computer{}; English and Hindi sessions keep {kept}, \
+            "The code-switching (Hinglish) model has not been measured on this computer{}; English + Hindi and Hindi-only sessions keep {kept}, \
              which can write a Hindi sentence as English text.{}",
             nm.model_why(),
             nm.advice()
@@ -1228,7 +1227,7 @@ impl<'a> NotMeasured<'a> {
     fn time_ran_out_line(&self, kept: &str) -> Option<String> {
         let first = self.model_gap.as_ref()?.time_ran_out_sentence()?;
         Some(format!(
-            "{first} English+Hindi sessions use {kept}, which can translate Hindi into English. {HINGLISH_RUN_FULL_CHECK}"
+            "{first} English + Hindi and Hindi-only sessions use {kept}, which can translate Hindi into English. {HINGLISH_RUN_FULL_CHECK}"
         ))
     }
 
@@ -1302,7 +1301,7 @@ fn verdict_lines(
             ));
         } else if !rp.meets_bar {
             v.push(format!(
-                "{}: {}{}. It is within the {:.0}% safety margin of real time ({:.2}×, needs {:.2}); about {:.0} minutes after Stop.",
+                "{}: {}{}. It is within the {:.0}% safety margin of real time ({:.2}×, needs {:.2}×); about {:.0} minutes after Stop.",
                 lang.name(), rp.model, tag, (1.0 - b.headroom_factor) * 100.0, rp.rtf_with_detection.unwrap_or(rp.rtf), b.rolling_rtf, rp.ready_after_stop_min
             ));
         } else {
