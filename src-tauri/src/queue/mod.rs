@@ -18,7 +18,7 @@ pub mod night_route;
 pub mod profile;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -829,34 +829,10 @@ impl Queue {
     fn resume_unfinished(&self) {
         let st = self.app.state::<AppState>();
         let root = lock(&st.settings).recordings_root();
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let dir = e.path();
-            if !dir.join("transcript.db").is_file() {
-                continue;
-            }
+        for (dir, languages) in unfinished_sessions(&root) {
             let Some(profile) = self.profile() else {
                 return;
             };
-            let Ok(q) = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)) else {
-                continue;
-            };
-            let unfinished = q.jobs().is_ok_and(|jobs| {
-                jobs.iter()
-                    .any(|j| matches!(j.state, JobState::Queued | JobState::Running))
-            });
-            let languages = q
-                .jobs()
-                .ok()
-                .and_then(|j| j.into_iter().find(|j| j.kind == JobKind::Rolling))
-                .map(|j| j.languages)
-                .unwrap_or_default();
-            drop(q);
-            if !unfinished || languages.is_empty() {
-                continue;
-            }
             match self.register(dir.clone(), &languages, &profile) {
                 Ok(()) => {
                     // A session whose recording ended before the restart gets its final cut.
@@ -888,6 +864,45 @@ impl Queue {
             .as_ref()
             .is_some_and(|s| std::path::Path::new(&s.dir) == dir)
     }
+}
+
+/// A folder with no `session.json` (an old import) counts as closed; one whose `session.json` has no `closed_at`
+/// (or cannot be read) is a recording a crash left open.
+fn is_closed(dir: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(dir.join("session.json")) else {
+        return !dir.join("session.json").exists();
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .is_ok_and(|v| v.get("closed_at").is_some_and(|c| !c.is_null()))
+}
+
+/// The sessions under the recordings folder a restart must pick up again: a queued or running job and a rolling job
+/// that names the languages, with the folder's own languages. A session whose recording was never closed is left to
+/// the recovery dialog (it is not finished, and its audio may still be resumed).
+fn unfinished_sessions(root: &Path) -> Vec<(PathBuf, Vec<String>)> {
+    let mut out = Vec::new();
+    for dir in wb_queue::layout::session_dirs(root) {
+        if !dir.join("transcript.db").is_file() || !is_closed(&dir) {
+            continue;
+        }
+        let Ok(q) = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)) else {
+            continue;
+        };
+        let jobs = q.jobs().unwrap_or_default();
+        drop(q);
+        let unfinished = jobs
+            .iter()
+            .any(|j| matches!(j.state, JobState::Queued | JobState::Running));
+        let languages = jobs
+            .into_iter()
+            .find(|j| j.kind == JobKind::Rolling)
+            .map(|j| j.languages)
+            .unwrap_or_default();
+        if unfinished && !languages.is_empty() {
+            out.push((dir, languages));
+        }
+    }
+    out
 }
 
 impl Queue {
@@ -2176,5 +2191,139 @@ mod tests {
             .unwrap_or(0);
         let ours = clock_ms();
         assert!(ours.abs_diff(system) < 5_000, "{ours} against {system}");
+    }
+
+    /// A session folder as the recorder or an import leaves it: `transcript.db` with a rolling job in `state`, and a
+    /// `session.json` that is closed or not.
+    fn session_folder(dir: &Path, state: JobState, closed: Option<bool>) {
+        std::fs::create_dir_all(dir).unwrap();
+        let mut t = wb_queue::revision::Transcript::open(dir).unwrap();
+        let job = t
+            .store_mut()
+            .create_job(&wb_queue::store::NewJob {
+                session: dir.file_name().unwrap().to_string_lossy().into_owned(),
+                kind: JobKind::Rolling,
+                models_by_lang: serde_json::json!({}),
+                languages: vec!["en".into(), "hi".into()],
+                revision: "post-1".into(),
+                created_ms: 0,
+            })
+            .unwrap();
+        if state != JobState::Queued {
+            t.store_mut().set_job_state(job, state, None, 1).unwrap();
+        }
+        drop(t);
+        if let Some(closed) = closed {
+            let closed_at = if closed {
+                serde_json::json!("2027-02-08T12:00:00+05:30")
+            } else {
+                serde_json::Value::Null
+            };
+            let meta = serde_json::json!({ "closed_at": closed_at });
+            std::fs::write(dir.join("session.json"), meta.to_string()).unwrap();
+        }
+    }
+
+    fn resume_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("wb-resume-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn names(found: &[(PathBuf, Vec<String>)], root: &Path) -> Vec<String> {
+        found
+            .iter()
+            .map(|(d, _)| {
+                d.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect()
+    }
+
+    /// Phase 6a: the recorder writes `<root>/<IST date>/<folder>`; the start-up scan looked one level down only, so a
+    /// recorded session with a queued job was never worked on again after a restart.
+    #[test]
+    fn a_dated_closed_session_with_a_queued_job_is_resumed_after_a_restart() {
+        let root = resume_root("dated");
+        session_folder(
+            &root.join("2027-02-08").join("hall-a__talk"),
+            JobState::Queued,
+            Some(true),
+        );
+        let found = unfinished_sessions(&root);
+        assert_eq!(names(&found, &root), ["2027-02-08/hall-a__talk"]);
+        assert_eq!(found[0].1, ["en", "hi"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_flat_imported_session_is_still_resumed() {
+        let root = resume_root("flat");
+        session_folder(&root.join("imported-talk"), JobState::Running, Some(true));
+        assert_eq!(names(&unfinished_sessions(&root), &root), ["imported-talk"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_session_with_only_finished_jobs_is_not_resumed() {
+        let root = resume_root("done");
+        session_folder(
+            &root.join("2027-02-08").join("hall-a__talk"),
+            JobState::Done,
+            Some(true),
+        );
+        session_folder(&root.join("imported-talk"), JobState::Done, Some(true));
+        assert!(unfinished_sessions(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The night pass of a recorded session runs after its rolling job is done: a restart must pick that job up too.
+    #[test]
+    fn a_dated_session_with_a_queued_night_job_is_resumed() {
+        let root = resume_root("night");
+        let dir = root.join("2027-02-08").join("hall-a__talk");
+        session_folder(&dir, JobState::Done, Some(true));
+        let mut t = wb_queue::revision::Transcript::open(&dir).unwrap();
+        t.store_mut()
+            .create_job(&wb_queue::store::NewJob {
+                session: "hall-a__talk".into(),
+                kind: JobKind::Night,
+                models_by_lang: serde_json::json!({}),
+                languages: vec!["en".into(), "hi".into()],
+                revision: "post-2".into(),
+                created_ms: 2,
+            })
+            .unwrap();
+        drop(t);
+        assert_eq!(
+            names(&unfinished_sessions(&root), &root),
+            ["2027-02-08/hall-a__talk"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A crash left this recording open: the recovery dialog owns it. Resuming it here would give it its final cut
+    /// while it may still be recorded into.
+    #[test]
+    fn a_dated_session_without_closed_at_is_left_to_recovery() {
+        let root = resume_root("open");
+        session_folder(
+            &root.join("2027-02-08").join("hall-a__talk"),
+            JobState::Queued,
+            Some(false),
+        );
+        session_folder(
+            &root.join("2027-02-08").join("hall-b__talk"),
+            JobState::Queued,
+            Some(true),
+        );
+        assert_eq!(
+            names(&unfinished_sessions(&root), &root),
+            ["2027-02-08/hall-b__talk"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
