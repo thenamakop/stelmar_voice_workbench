@@ -77,7 +77,9 @@ What it does, in order
    - The queue check (about 1 hour, up to 2 hours on a slow laptop; same cable, nothing more to do): two recordings one after the other
      while the app's own transcription works. The first is public speech (English and Hindi) that the
      app transcribes while the second, a test noise, is being recorded. The pack checks that both
-     recordings are complete and that the first one's text is complete. If this laptop's own system
+     recordings are complete and that the first one's text is complete. When session 2 starts, the app
+     is also given copies of the first recording to transcribe, as a day's earlier sessions would be
+     waiting (a fast laptop finishes the first one before the second begins). If this laptop's own system
      check did not clear transcribing during a recording, the app waits instead, and the pack checks
      that it really did. The pack gives the app up to 30 minutes (short test run) or 90 minutes (full
      run) after the first recording to finish its text. It needs the quick system

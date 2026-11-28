@@ -75,6 +75,30 @@ try {
   $back = $json | ConvertFrom-Json
   Check 'the plan is valid JSON with sessions and an empty list of actions (the queue is left alone)' (@($back.sessions).Count -eq 2 -and @($back.actions).Count -eq 0)
 
+  # ---- the backlog: copies of session 1 imported when session 2 starts (28 Nov 2026) ---------------------------------
+  $planB = New-WbQueueSoakPlan -Session1Seconds 300 -Session2Seconds 300 -RunDir $run -Device 'CABLE Output' -ImportCopies 5
+  $backB = ($planB | ConvertTo-Json -Depth 6) | ConvertFrom-Json
+  $act = @($backB.actions)
+  Check 'with a backlog the plan has one import action, on the start of session 2, from session 1, with the number of copies' ($act.Count -eq 1 -and $act[0].do -eq 'import_session' -and $act[0].session -eq 'Queue soak noise' -and $act[0].on -eq 'start' -and $act[0].from -eq 'Queue soak speech' -and $act[0].copies -eq 5)
+  Check 'the import comes a few seconds after the start of session 2, not at the start' ($act[0].after_s -ge 1 -and $act[0].after_s -le 30)
+  Check 'the sessions of the plan are the same with and without the backlog' ((@($backB.sessions).Count -eq 2) -and $backB.sessions[1].at_s -eq $back.sessions[1].at_s)
+  $dec = { param($en, $hi) [pscustomobject]@{ languages = [pscustomobject]@{ en = [pscustomobject]@{ rolling = [pscustomobject]@{ rtf = $en; rtf_with_detection = $en * 1.3 } }; hi = [pscustomobject]@{ rolling = [pscustomobject]@{ rtf = $hi; rtf_with_detection = $hi * 1.3 } } } } }
+  $setQ = Get-WbQueueSoakSettings -Quick
+  $cFast = Get-WbQueueSoakImportCopies -Decision (& $dec 0.08 0.22) -Settings $setQ
+  Check 'the speed taken is the slower language with detection (0.22 x 1.3 = 0.286)' ([math]::Abs($cFast.Rtf - 0.286) -lt 0.001)
+  Check 'the RTX 4070 numbers of 28 Nov (quick run) give 5 copies: 180 s of backlog at half of 0.286 x 300 s each' ($cFast.Copies -eq 5 -and $cFast.TargetSeconds -eq 180)
+  $cSlow = Get-WbQueueSoakImportCopies -Decision (& $dec 0.9 1.4) -Settings $setQ
+  Check 'a slow machine (1.4 times real time) needs one copy' ($cSlow.Copies -eq 1)
+  $cVery = Get-WbQueueSoakImportCopies -Decision (& $dec 0.001 0.002) -Settings $setQ
+  Check 'a machine so fast that the sum would be huge is capped (12 copies)' ($cVery.Copies -eq 12)
+  Check 'a faster machine gets more copies than a slower one' ((Get-WbQueueSoakImportCopies -Decision (& $dec 0.05 0.1) -Settings $setQ).Copies -gt (Get-WbQueueSoakImportCopies -Decision (& $dec 0.2 0.4) -Settings $setQ).Copies)
+  $cNone = Get-WbQueueSoakImportCopies -Decision ([pscustomobject]@{}) -Settings $setQ
+  Check 'no speed in the capability: an assumed speed is used, said so, and at least one copy is imported' ($cNone.Copies -ge 1 -and $cNone.Basis -match 'assumed')
+  Check 'the speed basis says where the speed came from' ($cFast.Basis -match 'quick check')
+  Check 'waiting mode imports nothing (the queue must stay out of the recordings)' ((Get-WbQueueSoakImportCopies -Decision (& $dec 0.08 0.22) -Settings $setQ -Mode 'waiting').Copies -eq 0)
+  $cFull = Get-WbQueueSoakImportCopies -Decision (& $dec 0.08 0.22) -Settings (Get-WbQueueSoakSettings)
+  Check 'a full run (session 1 of 25 min, session 2 of 20 min) asks for a backlog of 600 s and fewer copies than the cap' ($cFull.TargetSeconds -eq 600 -and $cFull.Copies -ge 1 -and $cFull.Copies -le 12)
+
   # ---- the transcript of session 1 ----------------------------------------------------------------------------------
   function Seg($a, $b) { [pscustomobject]@{ start_ms = $a; end_ms = $b; text = 'x' } }
   $good = @((Seg 2000 9000), (Seg 11000 20000), (Seg 24000 33000), (Seg 35000 44000), (Seg 46000 59000), (Seg 61000 70000), (Seg 72000 78500), (Seg 80000 90000), (Seg 92000 100000), (Seg 101000 118000), (Seg 119500 124000), (Seg 126000 140000), (Seg 142000 150000), (Seg 151000 160000), (Seg 162000 175000), (Seg 176000 190000), (Seg 192000 205000), (Seg 206000 219000), (Seg 221000 236000), (Seg 238000 252000), (Seg 254000 270000), (Seg 272000 286000), (Seg 288000 299000))
@@ -149,6 +173,19 @@ try {
   $ul = ConvertFrom-WbQueueUnitLine -Line $log[3] -Slug $slug
   Check 'a unit line gives the unit, its seconds and the device' ($ul.Unit -eq 0 -and $ul.Seconds -eq 243.1 -and $ul.Device -eq 'gpu')
   Check 'a unit line of another session is not read' ($null -eq (ConvertFrom-WbQueueUnitLine -Line $log[6] -Slug $slug))
+  $any = ConvertFrom-WbAnyQueueUnitLine -Line $log[6]
+  Check 'the any-job reader takes the unit line of another job (an imported copy) with its folder name, unit, seconds and device' ($any.Slug -eq 'other-session' -and $any.Unit -eq 0 -and $any.Seconds -eq 5.0 -and $any.Device -eq 'gpu')
+  Check 'the any-job reader also takes the lines of session 1' ((ConvertFrom-WbAnyQueueUnitLine -Line $log[3]).Slug -eq $slug -and (ConvertFrom-WbAnyQueueUnitLine -Line $log[4]).Device -eq 'cpu')
+  Check 'the any-job reader skips a start line, a completion line and a pause line' ($null -eq (ConvertFrom-WbAnyQueueUnitLine -Line $log[0]) -and $null -eq (ConvertFrom-WbAnyQueueUnitLine -Line $log[5]) -and $null -eq (ConvertFrom-WbAnyQueueUnitLine -Line $log[1]))
+  Check 'a copy imported with a numbered folder name is read as its own job' ((ConvertFrom-WbAnyQueueUnitLine -Line "10:20${tab}Queue-soak-speech-copy-3: unit 2 of post-4 done in 12.5 s on gpu (engine peak 1 MiB against limit 2 MiB)").Slug -eq 'Queue-soak-speech-copy-3')
+  # The overlap with session 2 of the units of any job (a fast machine finished session 1 before session 2 began).
+  $at = [datetime]'2026-11-28 10:00:00'
+  $uAny = { param($min, $sec) [pscustomobject]@{ At = $at.AddMinutes($min); Seconds = $sec; Unit = 0; Device = 'gpu'; Slug = 'x' } }
+  $w0b = $at.AddMinutes(12); $w1b = $at.AddMinutes(17)
+  $only1 = @((& $uAny 11 40))
+  $withBacklog = @((& $uAny 11 40), (& $uAny 13 45), (& $uAny 14 45), (& $uAny 15 45), (& $uAny 16 45))
+  Check 'the only unit of session 1 ended before session 2 began: no overlap (the 28 Nov INVALID)' ((Get-WbDecodeOverlapSeconds -Units $only1 -WindowStart $w0b -WindowEnd $w1b) -eq 0)
+  Check 'the backlog''s units inside session 2 add up to 180 s of overlap' ((Get-WbDecodeOverlapSeconds -Units $withBacklog -WindowStart $w0b -WindowEnd $w1b) -eq 180)
   $li = Get-WbQueueSoakLogInfo -Lines $log -Slug $slug
   Check 'the estimate error is the completion minus the estimate (10:16 against 10:13 = +3 min)' ($li.EstimatedReadyBy -eq '10:13' -and $li.CompletedAt -eq '10:16' -and $li.EstimateErrorMinutes -eq 3)
   Check 'the engine peak is the highest of this session''s lines and the limit the tightest (1535 MiB, 3000 MiB; the other session is ignored)' ($li.EnginePeakMiB -eq 1535 -and $li.EngineLimitMiB -eq 3000)
@@ -195,6 +232,17 @@ try {
   $vp = & $v $r1 $r2 $segOk $jobOk 200
   Check 'a PASS has no failure and no invalid reason, and every check is ticked' (@($vp.Fail).Count -eq 0 -and @($vp.Invalid).Count -eq 0 -and -not ($vp.Checks.Values -contains $false))
   Check 'session 1 recording fails (an unexcused xrun): FAIL' ((& $v $r1bad $r2 $segOk $jobOk 200).Status -eq 'FAIL')
+  $vNoOv = Get-WbQueueSoakVerdict -Recording1 $r1 -Recording2 $r2 -Segments $segOk -JobCheck $jobOk -OverlapSeconds 0 -ImportCopies 5
+  Check 'no decode overlap with a backlog asked for: INVALID, and the reason names the backlog' ($vNoOv.Status -eq 'INVALID' -and ($vNoOv.Invalid -join ' ') -match '5 copy')
+  $vErr = Get-WbQueueSoakVerdict -Recording1 $r1 -Recording2 $r2 -Segments $segOk -JobCheck $jobOk -OverlapSeconds 0 -ImportCopies 5 -ImportError 'import_session failed: no such session'
+  Check 'the import failed: INVALID, and the reason carries the app''s error' ($vErr.Status -eq 'INVALID' -and ($vErr.Invalid -join ' ') -match 'could not be imported' -and ($vErr.Invalid -join ' ') -match 'no such session')
+  Check 'enough overlap from the backlog: PASS' ((Get-WbQueueSoakVerdict -Recording1 $r1 -Recording2 $r2 -Segments $segOk -JobCheck $jobOk -OverlapSeconds 180 -ImportCopies 5).Status -eq 'PASS')
+  $infoB = Get-WbQueueSoakInfoLines -LogInfo $li -OverlapSeconds 0 -Segments $segOk -Job $job -AnyOverlapSeconds 180 -ImportInfo ([pscustomobject]@{ Copies = 5; Rtf = 0.286; Basis = 'measured by this machine''s quick check'; TargetSeconds = 180.0; Outcome = 'imported 5 copies'; CopyUnits = 5; CopySeconds = 210.0 })
+  Check 'the evidence says the number of copies, the speed they were sized from, and the overlap of any job' ((($infoB -join "`n") -match 'backlog: 5 copies') -and (($infoB -join "`n") -match '0\.29 times real time') -and (($infoB -join "`n") -match 'any job.*: 180 s'))
+  Check 'the evidence says what the app answered and what the backlog decoded' ((($infoB -join "`n") -match 'imported 5 copies') -and (($infoB -join "`n") -match 'units of the backlog finished in the log: 5, 210 s'))
+  Check 'the old evidence line for session 1 alone is still there (the pack gate reads it)' (($infoB -join "`n") -match 'decoding of session 1 inside the recording of session 2: 0 s')
+  $infoNo = Get-WbQueueSoakInfoLines -LogInfo $li -OverlapSeconds 200 -Segments $segOk -Job $job
+  Check 'without a backlog the evidence has no backlog line' (($infoNo -join "`n") -notmatch 'backlog:')
   Check 'session 2 recording fails: FAIL' ((& $v $r1 (& $rec $refFail $rvPass) $segOk $jobOk 200).Status -eq 'FAIL')
   Check 'session 1 not transcribed in full (job not done): FAIL' ((& $v $r1 $r2 $segOk $jobBad 200).Status -eq 'FAIL')
   Check 'session 1 transcript with a hole: FAIL, and the verdict names the gap' (((& $v $r1 $r2 $segBad $jobOk 200).Status -eq 'FAIL') -and ((& $v $r1 $r2 $segBad $jobOk 200).Fail -join ' ') -match 'gap of')

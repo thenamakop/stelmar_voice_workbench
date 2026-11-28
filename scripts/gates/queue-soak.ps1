@@ -140,7 +140,7 @@ function Get-SessionJudging {
   $compare = Read-Json (Join-Path $fid 'compare.json')
   $compare2 = Read-Json (Join-Path $fid 'compare2.json')
   $compareRefs = Read-Json (Join-Path $fid 'compare-refs.json')
-  $refV = Get-PackRefVerdict -AppCpal $compare -AppWasapi $compare2 -CpalWasapi $compareRefs
+  $refV = Get-PackRefVerdict -AppCpal $compare -AppWasapi $compare2 -CpalWasapi $compareRefs -CpalReference $reference -WasapiReference $reference2
   $rec = $null
   if ($SessionReport.stopped -and $SessionReport.stopped.recorder) { $rec = $SessionReport.stopped.recorder }
   $dropped = [int64]0; $overrun = [int64]0; $xruns = [int64]0
@@ -276,6 +276,15 @@ try {
     $waitMinutes = $(if ($mode -eq 'waiting') { Get-WbQueueSoakDecodeWaitMinutes -Settings $settings } else { [int]$settings.HardLimitMinutes })
     $stopLine = $null; $waitBasis = ''; $waitDeadline = $null
     Write-Host ('{0} machine mode: {1}' -f (Get-Date -Format 'HH:mm:ss'), (Get-WbQueueSoakModeText -Mode $mode))
+    # The backlog (28 Nov 2026): a fast machine finishes session 1 before session 2 begins, so the queue would have nothing to do while
+    # session 2 records. In processing mode the app imports copies of session 1 when session 2 has started, as many as the machine's
+    # own measured speed asks for (lib\QueueSoak.psm1 Get-WbQueueSoakImportCopies); the overlap is judged on the work of every job.
+    $import = Get-WbQueueSoakImportCopies -Decision $decision -Settings $settings -Mode $mode
+    if ($import.Copies -gt 0) {
+      $plan = New-WbQueueSoakPlan -Session1Seconds $Session1Seconds -Session2Seconds $Session2Seconds -RunDir $run -Device $capName -ImportCopies $import.Copies
+      Write-Utf8 $planFile ($plan | ConvertTo-Json -Depth 6)
+      Write-Host ('{0} backlog: {1} copy(ies) of session 1 are imported when session 2 starts ({2:n2} times real time, {3})' -f (Get-Date -Format 'HH:mm:ss'), $import.Copies, $import.Rtf, $import.Basis)
+    }
     $engineLooks = New-Object System.Collections.Generic.List[object]
     $lastLook = [datetime]::MinValue
     $stoppedTitles = @{}
@@ -284,6 +293,7 @@ try {
     $emu = $null; $players = @(); $refs = @(); $refs2 = @()
     $startedTitles = @{}; $playerExit = @{}; $stopWritten = @{}; $refStopSeen = @{}; $refStopWritten = @{}
     $units1 = New-Object System.Collections.Generic.List[object]
+    $unitsAll = New-Object System.Collections.Generic.List[object]
     $progress = New-Object System.Collections.Generic.List[string]
     $lines = 0; $allRecorded = $null; $s1Complete = $null; $s2Started = $null; $s2Stopped = $null; $dayStopAt = $null; $rigConfirmed = $false
     $hardLimit = $startedAt.AddMinutes($settings.MaxMinutes)
@@ -325,6 +335,8 @@ try {
             $progress.Add("$(Get-Date -Format 'HH:mm:ss') $l")
           }
           if ($l -match 'every session of the plan was recorded') { $allRecorded = Get-Date; $progress.Add("$(Get-Date -Format 'HH:mm:ss') all sessions recorded") }
+          $ua = ConvertFrom-WbAnyQueueUnitLine -Line $l
+          if ($ua) { $unitsAll.Add([pscustomobject]@{ At = (Get-Date); Seconds = $ua.Seconds; Unit = $ua.Unit; Device = $ua.Device; Slug = $ua.Slug }); if ($ua.Slug -ne $slug1) { $progress.Add("$(Get-Date -Format 'HH:mm:ss') $l") } }
           $u = ConvertFrom-WbQueueUnitLine -Line $l -Slug $slug1
           if ($u) { $units1.Add([pscustomobject]@{ At = (Get-Date); Seconds = $u.Seconds; Unit = $u.Unit; Device = $u.Device }); $progress.Add("$(Get-Date -Format 'HH:mm:ss') $l") }
           if ($l -match ([regex]::Escape($slug1) + ': post-1 transcript complete')) { $s1Complete = Get-Date; $progress.Add("$(Get-Date -Format 'HH:mm:ss') $l") }
@@ -387,6 +399,8 @@ try {
       # What is left of the log after the app exited.
       $ref = [ref]$lines
       foreach ($l in (Read-NewLines $queueLog $ref)) {
+        $ua = ConvertFrom-WbAnyQueueUnitLine -Line $l
+        if ($ua) { $unitsAll.Add([pscustomobject]@{ At = (Get-Date); Seconds = $ua.Seconds; Unit = $ua.Unit; Device = $ua.Device; Slug = $ua.Slug }) }
         $u = ConvertFrom-WbQueueUnitLine -Line $l -Slug $slug1
         if ($u) { $units1.Add([pscustomobject]@{ At = (Get-Date); Seconds = $u.Seconds; Unit = $u.Unit; Device = $u.Device }) }
       }
@@ -409,6 +423,7 @@ try {
     $j1 = Get-SessionJudging -Index 1 -Title $titles.Speech -Source $speechSrc -Noise $false -SessionReport $s1 -Run $run
     $j2 = Get-SessionJudging -Index 2 -Title $titles.Noise -Source $noiseSrc -Noise $true -SessionReport $s2 -Run $run
     $slugDir = Split-Path -Leaf ([string]$s1.dir)
+    $slugDirName = $slugDir
     $job = Get-WbQueueSoakJob -Report $report -Slug $slugDir -Revision 'post-1'
     $jobCheck = Test-WbQueueSoakJobComplete -Job $job
     $segFile = Join-Path ([string]$s1.dir) 'post-1.jsonl'
@@ -417,7 +432,21 @@ try {
     $audioMs = $(if ($job) { [double]$job.audio_ms } else { $j1.AudioMs })
     $segCheck = Test-WbQueueSoakSegments -Segments $segs -AudioMs $audioMs
     $overlapS = 0.0
-    if ($s2Started -and $s2Stopped) { $overlapS = Get-WbDecodeOverlapSeconds -Units @($units1.ToArray()) -WindowStart $s2Started -WindowEnd $s2Stopped }
+    $overlapAny = 0.0
+    if ($s2Started -and $s2Stopped) {
+      $overlapS = Get-WbDecodeOverlapSeconds -Units @($units1.ToArray()) -WindowStart $s2Started -WindowEnd $s2Stopped
+      $overlapAny = Get-WbDecodeOverlapSeconds -Units @($unitsAll.ToArray()) -WindowStart $s2Started -WindowEnd $s2Stopped
+    }
+    $importOutcome = ''; $importError = ''
+    foreach ($ac in @(@($report.actions) | Where-Object { $_ -and $_.do -eq 'import_session' })) {
+      $importOutcome = (($importOutcome, [string]$ac.detail) | Where-Object { $_ }) -join ' | '
+      if (-not [bool]$ac.ok) { $importError = (($importError, [string]$ac.error) | Where-Object { $_ }) -join ' | ' }
+    }
+    $copyUnits = @($unitsAll.ToArray() | Where-Object { $_.Slug -ne $slugDirName })
+    $importInfo = $null
+    if ($import.Copies -gt 0) {
+      $importInfo = [pscustomobject]@{ Copies = $import.Copies; Rtf = $import.Rtf; Basis = $import.Basis; TargetSeconds = $import.TargetSeconds; Outcome = $importOutcome; CopyUnits = $copyUnits.Count; CopySeconds = [double](@($copyUnits | ForEach-Object { [double]$_.Seconds }) | Measure-Object -Sum).Sum }
+    }
     $logLines = @()
     if (Test-Path -LiteralPath $queueLog) { $logLines = @(Get-Content -LiteralPath $queueLog -Encoding UTF8) }
     $logInfo = Get-WbQueueSoakLogInfo -Lines $logLines -Slug $slugDir
@@ -426,10 +455,10 @@ try {
       $windows = @(foreach ($tt in @($titles.Speech, $titles.Noise)) { if ($startedTitles.ContainsKey($tt) -and $stoppedTitles.ContainsKey($tt)) { [pscustomobject]@{ Start = $startedTitles[$tt]; End = $stoppedTitles[$tt] } } })
       $batchObs = Get-WbBatchDuringRecording -Samples @($engineLooks.ToArray()) -Windows $windows
     }
-    $verdict = Get-WbQueueSoakVerdict -Recording1 $j1.Verdict -Recording2 $j2.Verdict -Segments $segCheck -JobCheck $jobCheck -OverlapSeconds $overlapS -Mode $mode -BatchObservation $batchObs -WaitedOut ([bool](-not $s1Complete)) -AppReadyClock $(if ($stopLine) { [string]$stopLine.ReadyByClock } else { '' })
+    $verdict = Get-WbQueueSoakVerdict -Recording1 $j1.Verdict -Recording2 $j2.Verdict -Segments $segCheck -JobCheck $jobCheck -OverlapSeconds $overlapAny -Mode $mode -BatchObservation $batchObs -WaitedOut ([bool](-not $s1Complete)) -AppReadyClock $(if ($stopLine) { [string]$stopLine.ReadyByClock } else { '' }) -ImportCopies ([int]$import.Copies) -ImportError $importError
     $appLogLines = @($progress.ToArray())
     [pscustomobject]@{
-      Mode = $mode; BatchObs = $batchObs; WaitMinutes = $waitMinutes; WaitBasis = $waitBasis; WaitDeadline = $waitDeadline; Run = $run; Verdict = $verdict; J1 = $j1; J2 = $j2; SegCheck = $segCheck; Job = $job; JobCheck = $jobCheck; OverlapS = $overlapS
+      Mode = $mode; BatchObs = $batchObs; WaitMinutes = $waitMinutes; WaitBasis = $waitBasis; WaitDeadline = $waitDeadline; Run = $run; Verdict = $verdict; J1 = $j1; J2 = $j2; SegCheck = $segCheck; Job = $job; JobCheck = $jobCheck; OverlapAny = $overlapAny; ImportInfo = $importInfo; OverlapS = $overlapS
       LogInfo = $logInfo; Progress = $appLogLines; Settings = $settings; CableRig = $cableRig; CableTest = $cableTest
       StartedAt = $startedAt; EndedAt = $endedAt; AllRecorded = $allRecorded; S1Complete = $s1Complete; S2Started = $s2Started; S2Stopped = $s2Stopped
       Report = $report; Decision = $decision; Units1 = @($units1.ToArray()); DecodeWaitedOut = [bool](-not $s1Complete)
@@ -468,7 +497,7 @@ $lines += ('session 1 transcript: {0}' -f $(if ($r.SegCheck.Ok -and $r.JobCheck.
 foreach ($p in @($r.SegCheck.Problems)) { $lines += "  $p" }
 if (-not $r.JobCheck.Ok) { $lines += "  $($r.JobCheck.Reason)" }
 $lines += ''
-$lines += Get-WbQueueSoakInfoLines -LogInfo $r.LogInfo -OverlapSeconds $r.OverlapS -Segments $r.SegCheck -Job $r.Job -Mode $r.Mode -BatchObservation $r.BatchObs
+$lines += Get-WbQueueSoakInfoLines -LogInfo $r.LogInfo -OverlapSeconds $r.OverlapS -Segments $r.SegCheck -Job $r.Job -Mode $r.Mode -BatchObservation $r.BatchObs -AnyOverlapSeconds $r.OverlapAny -ImportInfo $r.ImportInfo
 $lines += ''
 $lines += 'run:'
 $lines += ('  mode: {0}; session 1 {1} s of public speech (FLEURS English and Hindi, CC BY 4.0), session 2 {2} s of seeded noise; part length {3}' -f $r.Settings.Mode, $Session1Seconds, $Session2Seconds, $(if ($PartSeconds -gt 0) { "$PartSeconds s" } else { 'the app default (10 min)' }))

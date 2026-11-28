@@ -280,7 +280,7 @@ $result = Invoke-WbGate -Name "phase1-kill-$Profile" -Body {
     AnalysisError = $analysisErr; RefAnalysisError = $refAnalysisErr; CableDefaultRoles = $cableRoles; Rig = $rig; Compare = (Read-Json (Join-Path $run 'compare.json')); CompareError = $(if ($cmp.ExitCode -ne 0) { (@($cmp.Error) + @($cmp.Output)) -join ' ' } else { $null }); Play = (Read-Json (Join-Path $run 'play.json'))
     PartsCheck = (Read-Json (Join-Path $run 'parts-check.json')); Meta = (Read-Json (Join-Path $sessionDir 'session.json')); AppLog = $appLog
     CableRig = $cableRig; CableTest = $cableTest; CableSeen = $cableSeen; CablePollProblems = @(ConvertTo-WbArray $pollProblems)
-    Compare2 = (Read-Json (Join-Path $run 'compare2.json')); CompareRefs = (Read-Json (Join-Path $run 'compare-refs.json')); Compare2Error = $compare2Error; Ref2AnalysisError = $ref2AnalysisErr
+    Compare2 = (Read-Json (Join-Path $run 'compare2.json')); Reference2 = (Read-Json (Join-Path $run 'reference2.json')); CompareRefs = (Read-Json (Join-Path $run 'compare-refs.json')); Compare2Error = $compare2Error; Ref2AnalysisError = $ref2AnalysisErr
   }
   $finished = $true
   } finally {
@@ -374,7 +374,7 @@ $verdict = $(if ($rv.Verdict -eq 'INVALID') { 'INVALID' } elseif ($pass) { 'PASS
 $posBreaks = $(if (Test-WbHasProperty $stopped.recorder 'position_breaks') { [int64]$stopped.recorder.position_breaks } else { $null })
 $refV = $null
 if ($SecondReference) {
-  $refV = Get-PackRefVerdict -AppCpal $r.Compare -AppWasapi $r.Compare2 -CpalWasapi $r.CompareRefs
+  $refV = Get-PackRefVerdict -AppCpal $r.Compare -AppWasapi $r.Compare2 -CpalWasapi $r.CompareRefs -CpalReference $r.Reference -WasapiReference $r.Reference2
   $others = $true
   foreach ($k in $checks.Keys) { if ($k -notlike 'fidelity:*' -and -not $checks[$k]) { $others = $false } }
   $verdict = $(if (-not $others) { 'FAIL' } elseif ($refV.Verdict -eq 'FAIL') { 'FAIL' } elseif ($refV.Verdict -eq 'INVALID' -or $rv.Verdict -eq 'INVALID') { 'INVALID' } elseif ($rv.Verdict -eq 'FAIL') { 'FAIL' } else { 'PASS' })

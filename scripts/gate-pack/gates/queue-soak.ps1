@@ -20,7 +20,7 @@ Import-Module (Join-Path $lib 'QueueSoak.psm1') -Force
 Invoke-PackGateBody -Ctx $ctx -Id 'queue-soak' -ResultFile $ResultFile -Body {
   $quick = [bool]$ctx.quick
   $paths = Get-PackPaths -Ctx $ctx
-  $threshold = 'recording rule for both sessions (one offset per run, 0 dropped, at most 9 counted breaks per 90 min, equals both references); 0 overruns, 0 xruns; session 1 transcribed in full (job done, no gap, no overlap, no duplicate); decoding of session 1 overlapped session 2 (processing mode) or no batch engine ran while a session recorded (waiting mode)'
+  $threshold = 'recording rule for both sessions (one offset per run, 0 dropped, at most 9 counted breaks per 90 min, equals both references); 0 overruns, 0 xruns; session 1 transcribed in full (job done, no gap, no overlap, no duplicate); decoding (session 1 and the backlog of imported copies of it) overlapped session 2 for at least 60 s (processing mode) or no batch engine ran while a session recorded (waiting mode)'
   # The quick check of this pack run keeps its capability.json in its own gate folder (quick-check.ps1).
   $capPath = Join-Path (Join-Path (Join-Path ([string]$ctx.work_dir) 'gates') 'quick-check') 'capability.json'
   $cap = Get-WbQueueSoakCapability -Path $capPath
@@ -63,6 +63,8 @@ Invoke-PackGateBody -Ctx $ctx -Id 'queue-soak' -ResultFile $ResultFile -Body {
     mode = $settings.Mode; machine_mode = (& $num 'machine mode: (processing|waiting)'); rig = $rigKind; exit_code = $e.ExitCode; wall_minutes = [math]::Round($wall, 1)
     gate_minutes = (& $num 'real duration of the gate: ([0-9.,]+) min')
     decoding_inside_session_2_s = (& $num 'decoding of session 1 inside the recording of session 2: ([0-9,.]+) s')
+    decoding_any_job_inside_session_2_s = (& $num 'decoding of any job \(session 1 and the imported backlog\) inside the recording of session 2: ([0-9,.]+) s')
+    backlog_copies = (& $num 'backlog: (\d+) cop')
     ready_by_error_min = (& $num 'error ([+-]?\d+) min \(clock minutes\)')
     engine_peak_mib = (& $num 'engine memory peak while session 1 was decoded: (\d+) MiB')
     run_dir = (Get-PackRunDirFromEvidence -EvidenceLines $evLines)

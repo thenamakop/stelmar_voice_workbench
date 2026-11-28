@@ -24,6 +24,33 @@ Check 'an unaligned comparison counts as missing' ((V $un $eq $eq).Verdict -eq '
 Check 'the table lines say all three comparisons' (@((V $eq $eq $eq).Lines).Count -eq 3)
 Check 'a compare with no equal field is not comparable' ($null -eq (Test-PackCompareEqual ([pscustomobject]@{ aligned = $true })))
 
+# ---- a disturbed reference (28 Nov 2026: the WASAPI reference of a noise session recorded six xruns, the app none) ----
+function Ref($events) { [pscustomobject]@{ xruns = @($events).Count; xrun_events = @($events | ForEach-Object { [pscustomobject]@{ audio_ms = $_ } }) } }
+$clean = Ref @()
+$startupOnly = Ref @(0)
+$six = Ref @(163000, 170000, 171000, 190000, 200000, 210000)
+Check 'a reference with no xrun is not disturbed' (-not (Get-PackReferenceDisturbance -Reference $clean).Disturbed)
+Check 'an xrun of the first callback (0 ms) is a start-up event, not a disturbance' (-not (Get-PackReferenceDisturbance -Reference $startupOnly).Disturbed)
+$d6 = Get-PackReferenceDisturbance -Reference $six
+Check 'six xruns inside the recording are six disturbances, with their times in seconds' ($d6.Disturbed -and $d6.Count -eq 6 -and [math]::Abs($d6.AtSeconds[0] - 163.0) -lt 0.001)
+Check 'a missing reference json is not a disturbance (the missing-reference rule handles it)' (-not (Get-PackReferenceDisturbance -Reference $null).Disturbed)
+Check 'a reference json with no xrun_events field is not disturbed' (-not (Get-PackReferenceDisturbance -Reference ([pscustomobject]@{ xruns = 0 })).Disturbed)
+function VR($ac, $aw, $cw, $cr, $wr) { Get-PackRefVerdict -AppCpal $ac -AppWasapi $aw -CpalWasapi $cw -CpalReference $cr -WasapiReference $wr }
+$vd = VR $eq $ne $ne $clean $six
+Check 'the app equals cpal, the WASAPI reference has xruns: INVALID (reference disturbed), not a recorder FAIL' ($vd.Verdict -eq 'INVALID' -and $vd.Class -eq 'reference-disturbed')
+Check 'the table alone would have said FAIL, and the reason says so and names the WASAPI reference' ((V $eq $ne $ne).Verdict -eq 'FAIL' -and $vd.Reason -match 'WASAPI' -and $vd.Reason -match 'FAIL' -and $vd.Reason -match 'repeat')
+Check 'the lines name each xrun time of the disturbed reference' ((@($vd.Lines) -join "`n") -match 'WASAPI reference: 6 xrun' -and (@($vd.Lines) -join "`n") -match '163\.0 s')
+$vc = VR $eq $ne $ne $six $clean
+Check 'a disturbed cpal reference turns that FAIL row into INVALID too' ($vc.Verdict -eq 'INVALID' -and $vc.Class -eq 'reference-disturbed' -and $vc.Reason -match 'cpal')
+$vb = VR $ne $ne $eq $six $six
+Check 'both references disturbed: INVALID naming both' ($vb.Verdict -eq 'INVALID' -and $vb.Reason -match 'cpal and WASAPI')
+Check 'the app differing from two agreeing references with a disturbed one is INVALID, never FAIL' ((VR $ne $ne $eq $clean $six).Verdict -eq 'INVALID')
+Check 'a PASS stays a PASS even if a reference had an xrun (the app equals both, so nothing was lost)' ((VR $eq $eq $eq $clean $six).Verdict -eq 'PASS')
+Check 'an INVALID of the table keeps its own class when a reference is disturbed' ((VR $ne $eq $ne $clean $six).Class -eq 'cpal-reference-fault')
+Check 'clean references leave every table row as it was' ((VR $eq $ne $ne $clean $clean).Verdict -eq 'FAIL' -and (VR $eq $ne $ne $clean $clean).Class -eq 'shared-cpal-fault')
+Check 'a start-up xrun only does not change a FAIL' ((VR $ne $ne $eq $startupOnly $startupOnly).Verdict -eq 'FAIL')
+Check 'the call without references is the old call' ((V $eq $ne $ne).Verdict -eq 'FAIL' -and (V $eq $eq $eq).Verdict -eq 'PASS')
+
 # ---- session.log ----
 $log = @(
   '2026-11-12T17:02:02.6184599+05:30 audio_started audio_ms=0',
