@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 use tauri::{AppHandle, Manager as _};
 use wb_queue::layout::{session_dirs, session_key};
-use wb_recorder::session::session_files;
+use wb_recorder::session::{MANIFEST_FILE, session_files};
 use wb_recorder::util::{now_ist, rel_slash, rfc3339, sha256_file};
 
 use crate::boundary::blocking;
@@ -44,6 +44,8 @@ pub struct SessionCheck {
     pub files_checked: u32,
     /// Why the session was left out (for example "recording now").
     pub skipped: Option<String>,
+    /// Why a folder could not be listed; such a session is never counted as matching.
+    pub error: Option<String>,
     pub differences: Vec<Difference>,
 }
 
@@ -61,21 +63,29 @@ pub struct BackupCheck {
 }
 
 /// Files the post-processing queue writes after the recording (the mirror's last copy is older than these), so they are
-/// not part of what the backup holds: the transcript database and its WAL files, the revision files, the marker.
+/// not part of what the backup holds: the transcript database and its WAL files, the revision files (every `.jsonl`
+/// except the recorder's own `language-log.jsonl`), the faster-machine marker and the engines' `work/` folder.
 fn is_queue_file(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    name.starts_with("transcript.db")
-        || name.ends_with(".jsonl")
+    rel.starts_with("work/")
+        || name.starts_with("transcript.db")
+        || (name.ends_with(".jsonl") && name != "language-log.jsonl")
         || name == wb_queue::night::FASTER_MACHINE_FILE
 }
 
-fn recording_files(dir: &Path) -> BTreeSet<String> {
-    session_files(dir)
-        .unwrap_or_default()
+/// The recording's files under `dir`, relative with `/`: the session files plus the manifest the recorder writes
+/// at close (`session_files` leaves it out because it lists the other files).
+fn recording_files(dir: &Path) -> std::io::Result<BTreeSet<String>> {
+    let mut files: BTreeSet<String> = session_files(dir)
+        .map_err(|e| std::io::Error::other(e.to_string()))?
         .iter()
         .filter_map(|p| rel_slash(dir, p))
         .filter(|rel| !is_queue_file(rel))
-        .collect()
+        .collect();
+    if dir.join(MANIFEST_FILE).is_file() {
+        files.insert(MANIFEST_FILE.to_string());
+    }
+    Ok(files)
 }
 
 /// Compares the two trees. `recording` is read before every file; once it is true the check ends with
@@ -111,6 +121,7 @@ pub fn check(
             name: session_key(&dir),
             files_checked: 0,
             skipped: None,
+            error: None,
             differences: Vec::new(),
         };
         let Ok(rel_dir) = dir.strip_prefix(root) else {
@@ -122,9 +133,23 @@ pub fn check(
             continue;
         }
         let backup_dir: PathBuf = backup_root.join(rel_dir);
-        let primary = recording_files(&dir);
+        let primary = match recording_files(&dir) {
+            Ok(p) => p,
+            Err(e) => {
+                s.error = Some(format!("the session folder could not be listed: {e}"));
+                out.sessions.push(s);
+                continue;
+            }
+        };
         let backup = if backup_dir.is_dir() {
-            recording_files(&backup_dir)
+            match recording_files(&backup_dir) {
+                Ok(b) => b,
+                Err(e) => {
+                    s.error = Some(format!("the backup folder could not be listed: {e}"));
+                    out.sessions.push(s);
+                    continue;
+                }
+            }
         } else {
             BTreeSet::new()
         };
@@ -160,6 +185,12 @@ pub fn check(
             }
         }
         for rel in backup.difference(&primary) {
+            if recording() {
+                out.state = BackupState::Stopped;
+                out.stopped = Some(STOPPED_BY_RECORDING.into());
+                out.sessions.push(s);
+                return out;
+            }
             s.differences.push(Difference {
                 file: rel.clone(),
                 kind: "extra_in_backup",
@@ -169,7 +200,18 @@ pub fn check(
         }
         out.sessions.push(s);
     }
-    out.all_match = out.sessions.iter().all(|s| s.differences.is_empty());
+    // A recording that started during the last file still ends the check: no match is claimed over it.
+    if recording() {
+        out.state = BackupState::Stopped;
+        out.stopped = Some(STOPPED_BY_RECORDING.into());
+        return out;
+    }
+    // "All match" needs something compared and nothing left out or unreadable.
+    out.all_match = out.files_checked > 0
+        && out
+            .sessions
+            .iter()
+            .all(|s| s.differences.is_empty() && s.skipped.is_none() && s.error.is_none());
     out
 }
 
@@ -294,6 +336,74 @@ mod tests {
         std::fs::remove_dir_all(&b).unwrap();
         let c = check(&r, Some(&b), &never, &not_live);
         assert_eq!(c.state, BackupState::DriveMissing);
+        assert!(!c.all_match);
+    }
+
+    #[test]
+    fn language_log_and_manifest_are_compared_but_queue_files_are_not() {
+        let (r, b) = pair("lang");
+        write(
+            &r,
+            "2027-02-08/hall-a__talk/language-log.jsonl",
+            b"{\"a\":1}",
+        );
+        write(
+            &b,
+            "2027-02-08/hall-a__talk/language-log.jsonl",
+            b"{\"a\":2}",
+        );
+        write(&r, "2027-02-08/hall-a__talk/manifest.sha256", b"x");
+        write(
+            &r,
+            "2027-02-08/hall-a__talk/work/job-1/request.json",
+            b"only here",
+        );
+        write(&r, "2027-02-08/hall-a__talk/post-1.jsonl", b"only here");
+        let c = check(&r, Some(&b), &never, &not_live);
+        let kinds: Vec<_> = c.sessions[0]
+            .differences
+            .iter()
+            .map(|d| (d.file.as_str(), d.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("language-log.jsonl", "differs"),
+                ("manifest.sha256", "missing_in_backup")
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_compared_or_something_left_out_is_not_a_match() {
+        let base = root("empty");
+        let (r, b) = (base.join("rec"), base.join("bak"));
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&r).unwrap();
+        assert!(
+            !check(&r, Some(&b), &never, &not_live).all_match,
+            "no sessions"
+        );
+        let (r, b) = pair("leftout");
+        write(&r, "2027-02-08/other/session.json", b"{}");
+        let live = |d: &Path| d.ends_with("other");
+        let c = check(&r, Some(&b), &never, &live);
+        assert!(c.files_checked > 0);
+        assert!(!c.all_match, "a session left out is not a match");
+    }
+
+    #[test]
+    fn a_recording_that_starts_during_the_last_file_still_stops_the_check() {
+        let (r, b) = pair("late");
+        let seen = Cell::new(0);
+        // Three files: the flag is off for each of them and turns on at the check after the last one.
+        let recording = || {
+            seen.set(seen.get() + 1);
+            seen.get() > 3
+        };
+        let c = check(&r, Some(&b), &recording, &not_live);
+        assert_eq!(c.files_checked, 3);
+        assert_eq!(c.state, BackupState::Stopped);
         assert!(!c.all_match);
     }
 

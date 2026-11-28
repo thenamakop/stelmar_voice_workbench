@@ -33,7 +33,9 @@ export const BACKUP_MATCH: BackupCheck = {
   state: "checked",
   stopped: null,
   checked_at: "2027-02-08T20:00:00+05:30",
-  sessions: [{ name: "2027-02-08/hall-a__talk", files_checked: 3, skipped: null, differences: [] }],
+  sessions: [
+    { name: "2027-02-08/hall-a__talk", files_checked: 3, skipped: null, error: null, differences: [] },
+  ],
   all_match: true,
   files_checked: 3,
   bytes_hashed: 3_000_000,
@@ -117,6 +119,7 @@ export const BACKUP_DIFF: BackupCheck = {
       name: "2027-02-08/auditorium__inaugural-session",
       files_checked: 9,
       skipped: null,
+      error: null,
       differences: [
         {
           file: "part-004.wav",

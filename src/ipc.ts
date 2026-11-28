@@ -619,6 +619,8 @@ export interface BackupSessionCheck {
   files_checked: number;
   /** Why the session was left out ("recording now"). */
   skipped: string | null;
+  /** Why a folder could not be listed; such a session never counts as matching. */
+  error: string | null;
   differences: BackupDifference[];
 }
 

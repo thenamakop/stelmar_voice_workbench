@@ -231,8 +231,10 @@ describe("Sessions: what the folder holds", () => {
 
   it("keeps the programme and offers Try Again when the folder cannot be read", async () => {
     mount({ sessions: new Error("the recordings folder is gone") });
-    expect(await screen.findByText(/could not be read: .*the recordings folder is gone/)).toBeTruthy();
+    expect(await screen.findByText(/recordings folder could not be read/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try Again" })).toBeTruthy();
+    expect(screen.queryByText("Reading…")).toBeNull();
+    expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0);
     expect(screen.getByText("Urdu Poetry Hour")).toBeTruthy();
   });
 });

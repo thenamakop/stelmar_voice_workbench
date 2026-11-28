@@ -244,7 +244,7 @@ export function transcriptionRows(
   // Start Session dialog follow the same rule).
   // shortcut: that speed is the check's Hindi cell, a little over a Hindi-only run; fine for a side card.
   const h = cap.decision.hinglish;
-  const hinglish = h.ok && h.model && h.rtf != null ? h.rtf : null;
+  const hinglish = h.ok && h.model && h.rtf != null && !languages.includes("ur") ? h.rtf : null;
   const speeds = (["en", "hi", "ur"] as const)
     .filter((l) => languages.includes(l))
     .map((l) => {

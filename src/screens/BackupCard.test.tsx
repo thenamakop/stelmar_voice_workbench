@@ -36,6 +36,7 @@ describe("Backup check card", () => {
           name: "2027-02-08/hall-a__talk",
           files_checked: 3,
           skipped: null,
+          error: null,
           differences: [
             {
               file: "part-002.wav",
@@ -85,10 +86,38 @@ describe("Backup check card", () => {
   it("names a session that was left out because it is recording", async () => {
     mount({
       ...BACKUP_MATCH,
-      sessions: [{ name: "2027-02-08/live", files_checked: 0, skipped: "recording now", differences: [] }],
+      sessions: [
+        { name: "2027-02-08/live", files_checked: 0, skipped: "recording now", error: null, differences: [] },
+      ],
     });
     await click();
     expect(await screen.findByText(/Left out, recording now: 2027-02-08\/live/)).toBeTruthy();
+  });
+
+  it("does not claim a match when nothing was compared", async () => {
+    mount({ ...BACKUP_MATCH, all_match: false, files_checked: 0, sessions: [] });
+    await click();
+    expect(await screen.findByText("Nothing to compare")).toBeTruthy();
+    expect(screen.queryByText("All files match")).toBeNull();
+  });
+
+  it("names a session whose folder could not be listed", async () => {
+    mount({
+      ...BACKUP_MATCH,
+      all_match: false,
+      sessions: [
+        {
+          name: "2027-02-08/x",
+          files_checked: 0,
+          skipped: null,
+          error: "the session folder could not be listed: denied",
+          differences: [],
+        },
+      ],
+    });
+    await click();
+    expect(await screen.findByText("Some sessions were not checked")).toBeTruthy();
+    expect(screen.getByText(/could not be listed: denied/)).toBeTruthy();
   });
 
   it("says when no backup folder is set and when the drive is missing", async () => {

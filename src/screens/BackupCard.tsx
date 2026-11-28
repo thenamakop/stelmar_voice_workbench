@@ -20,7 +20,10 @@ function verdict(r: BackupCheck): { tone: BadgeTone; text: string } {
   if (r.state === "stopped") return { tone: "warning", text: r.stopped ?? "stopped: a recording started" };
   if (r.all_match) return { tone: "success", text: "All files match" };
   const n = r.sessions.reduce((sum, s) => sum + s.differences.length, 0);
-  return { tone: "danger", text: `${n} ${n === 1 ? "file differs" : "files differ"}` };
+  if (n > 0) return { tone: "danger", text: `${n} ${n === 1 ? "file differs" : "files differ"}` };
+  // No differences, yet no match claimed: nothing was compared, or a session was left out or could not be read.
+  if (r.files_checked === 0) return { tone: "neutral", text: "Nothing to compare" };
+  return { tone: "warning", text: "Some sessions were not checked" };
 }
 
 export function BackupCard({
@@ -64,6 +67,7 @@ export function BackupCard({
       ]),
     ) ?? [];
   const skipped = result?.sessions.filter((s) => s.skipped) ?? [];
+  const unreadable = result?.sessions.filter((s) => s.error) ?? [];
 
   return (
     <Card style={{ display: "flex", flexDirection: "column", gap: 16, gridColumn: "1 / -1" }}>
@@ -89,6 +93,11 @@ export function BackupCard({
             {skipped.length > 0 && (
               <Note>Left out, recording now: {skipped.map((s) => s.name).join(", ")}</Note>
             )}
+            {unreadable.map((s) => (
+              <Note key={s.name}>
+                {s.name}: {s.error}
+              </Note>
+            ))}
             {rows.length > 0 && (
               <Table headers={["Session", "File", "Result", "Recordings", "Backup"]} rows={rows} />
             )}

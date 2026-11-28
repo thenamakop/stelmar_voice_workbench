@@ -95,7 +95,9 @@ describe("the Record screen's Transcription card", () => {
     const cap = profile("tier-c-low");
     cap.decision.hinglish = { ...cap.decision.hinglish, ok: true, model: "hinglish-q8_0", rtf: 0.25 };
     expect(transcriptionRows(cap)[1]?.[1]).toMatch(/HI\s0\.25×/);
-    expect(transcriptionRows(cap, ["en", "ur"])[1]?.[1]).not.toMatch(/0.25/);
+    expect(transcriptionRows(cap, ["hi"])[1]?.[1]).toMatch(/^HI\s0\.25×$/);
+    expect(transcriptionRows(cap, ["en", "ur"])[1]?.[1]).not.toMatch(/0\.25/);
+    expect(transcriptionRows(cap, ["hi", "ur"])[1]?.[1]).not.toMatch(/0\.25/);
   });
 
   it("names the languages live captions are cleared for", () => {

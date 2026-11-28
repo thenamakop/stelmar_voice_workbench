@@ -51,6 +51,7 @@ test("Sessions screen when the folder cannot be read (screenshot)", async ({ pag
   await page.goto(`/e2e/index.html?${CAP}&sessions=error`);
   await expect(page.getByRole("alert").getByText(/could not be read/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Try Again" })).toBeVisible();
+  await expect(page.getByText("Unknown", { exact: true }).first()).toBeVisible();
   await fontsReady(page);
   await page.screenshot({ path: `${SHOTS}/sessions-error.png` });
 });
@@ -102,7 +103,7 @@ test("Settings backup check: every file matches (screenshot)", async ({ page }) 
   await page.getByRole("button", { name: "Check Backup" }).click();
   await expect(page.getByText("All files match")).toBeVisible();
   await fontsReady(page);
-  await page.screenshot({ path: `${SHOTS}/settings-backup-match.png` });
+  await page.screenshot({ path: `${SHOTS}/settings-backup-match.png`, fullPage: true });
   expect(remote).toEqual([]);
 });
 
@@ -112,7 +113,7 @@ test("Settings backup check: differences are listed (screenshot)", async ({ page
   await expect(page.getByText("2 files differ")).toBeVisible();
   await expect(page.getByText("Missing in backup")).toBeVisible();
   await fontsReady(page);
-  await page.screenshot({ path: `${SHOTS}/settings-backup-differences.png` });
+  await page.screenshot({ path: `${SHOTS}/settings-backup-differences.png`, fullPage: true });
 });
 
 test("Settings backup check: a recording that starts stops the check and no match is claimed", async ({

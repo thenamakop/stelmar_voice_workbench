@@ -112,7 +112,7 @@ export function SessionsScreen({
         <Tabs size="lg" value={day} onChange={setDay} items={days} />
         {error && (
           <div role="alert" style={{ marginTop: 16, display: "flex", gap: 12, alignItems: "center" }}>
-            <Note>The recordings folder could not be read: {error}</Note>
+            <Note>The recordings folder could not be read.</Note>
             <Button variant="secondary" size="sm" onClick={retry}>
               Try Again
             </Button>
@@ -129,6 +129,7 @@ export function SessionsScreen({
               key={line.item.id}
               line={line}
               loaded={rows !== null}
+              failed={error !== null}
               recording={recording}
               onStart={() => open(line.item)}
             />
@@ -175,11 +176,14 @@ function StartButton({
 function Line({
   line,
   loaded,
+  failed,
   recording,
   onStart,
 }: {
   line: ProgrammeLine;
   loaded: boolean;
+  /** The folder could not be read: the status is unknown, not still loading. */
+  failed: boolean;
   recording: boolean;
   onStart: () => void;
 }) {
@@ -187,13 +191,23 @@ function Line({
   const parallel = !!item.parallel;
   // A parallel item is one recording per hall: each is its own line, and the item's own line only starts another.
   const status = parallel ? undefined : recorded[0];
-  const shown = loaded ? statusOf(status) : { label: "Reading…", tone: "neutral" as const, dot: false };
+  const shown = loaded
+    ? statusOf(status)
+    : { label: failed ? "Unknown" : "Reading…", tone: "neutral" as const, dot: false };
   const extra = parallel ? recorded : recorded.slice(1);
   return (
     <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 16,
+          borderBottom: "var(--border-w) solid var(--ink-200)",
+        }}
+      >
         <div style={{ flex: 1, minWidth: 0 }}>
           <SessionItem
+            style={{ borderBottom: "none" }}
             start={item.start}
             end={item.end}
             kind={item.kind}
@@ -245,9 +259,7 @@ function RecordedLine({ row, indented = false }: { row: SessionRow; indented?: b
       style={{
         display: "flex",
         alignItems: "center",
-        flexWrap: "wrap",
-        columnGap: 12,
-        rowGap: 4,
+        gap: 12,
         padding: px(10, 0),
         marginLeft: indented ? 24 : 0,
         borderBottom: "var(--border-w) solid var(--border-hairline)",
@@ -256,17 +268,28 @@ function RecordedLine({ row, indented = false }: { row: SessionRow; indented?: b
         whiteSpace: "nowrap",
       }}
     >
-      <span dir="auto" style={{ color: "var(--text-primary)", fontWeight: "var(--fw-semibold)" }}>
+      <span
+        dir="auto"
+        style={{
+          color: "var(--text-primary)",
+          fontWeight: "var(--fw-semibold)",
+          minWidth: 0,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
         {row.title}
       </span>
-      {row.hall && <span>{row.hall}</span>}
-      <span>
+      {row.hall && <span style={{ flexShrink: 0 }}>{row.hall}</span>}
+      <span style={{ flexShrink: 0, fontFamily: "var(--font-mono)", fontSize: 13 }}>
         {clockOf(row.opened_at)}
         {row.closed_at ? `–${clockOf(row.closed_at)}` : ""} IST
       </span>
-      <span>{languagesOf(row)}</span>
-      <span>{MODE_LABEL[row.mode] ?? row.mode}</span>
-      <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, alignItems: "center" }}>
+      <span style={{ flexShrink: 0 }}>{languagesOf(row)}</span>
+      <span style={{ flexShrink: 0 }}>{MODE_LABEL[row.mode] ?? row.mode}</span>
+      <span
+        style={{ marginLeft: "auto", flexShrink: 0, display: "inline-flex", gap: 8, alignItems: "center" }}
+      >
         {row.night && row.state !== "recording" && <Badge>{`Night pass: ${row.night}`}</Badge>}
         {row.faster_machine && (
           <Tooltip content={row.faster_machine}>
