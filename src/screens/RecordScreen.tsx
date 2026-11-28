@@ -559,10 +559,9 @@ export function RecordScreen({ hasProfile, recorder, capability, queue }: Record
               </div>
               <KeyValue
                 rows={[
-                  ...transcriptionRows(
-                    capability.view?.capability,
-                    session ? sessionLanguages(session.expected_languages) : undefined,
-                  ).map(([k, v]) => [k, v, { mono: k === "Speed" }] as [string, string, { mono?: boolean }]),
+                  ...transcriptionRows(capability.view?.capability, session?.expected_languages).map(
+                    ([k, v]) => [k, v, { mono: k === "Speed" }] as [string, string, { mono?: boolean }],
+                  ),
                   ...(shownName
                     ? ([["Behind the room", behindText(behind), { mono: true }]] as [
                         string,
