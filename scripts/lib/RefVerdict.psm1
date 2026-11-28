@@ -15,6 +15,12 @@
       cpal != WASAPI                    INVALID  the references disagree: no verdict.
     a reference missing or not aligned  INVALID  no verdict without both references.
 
+  A reference that recorded xruns inside the recording (-CpalReference, -WasapiReference: the reference's own json, xrun_events with
+  audio_ms) was disturbed; with it the table's FAIL rows become INVALID (class reference-disturbed): the evidence that the app lost
+  audio is only as good as the capture it is compared with. Found 28 Nov 2026: the WASAPI reference of one noise session recorded
+  six xruns (the first at 163 s), every frame after it differed in both comparisons that used it, and the app (0 xruns, 0 differing
+  frames against cpal) was reported as a recorder FAIL. A PASS (the app equals both references) stays a PASS.
+
   Windows PowerShell 5.1, ASCII only.
 #>
 
@@ -28,8 +34,46 @@ function Test-PackCompareEqual {
   [bool]$equal.Value
 }
 
-# Pure. Each argument is the compare.json of one pair, or $null when the pair could not be compared.
+# Pure. The xrun events of one reference capture that fall inside the recording (audio_ms above $StartupMs: the first callback of a
+# capture reports one at 0 ms). $Reference is the reference's json (xruns, xrun_events), or $null.
+function Get-PackReferenceDisturbance {
+  param($Reference, [double]$StartupMs = 100)
+  $times = New-Object System.Collections.Generic.List[double]
+  if ($null -ne $Reference -and $Reference.PSObject.Properties['xrun_events']) {
+    foreach ($e in @($Reference.xrun_events)) {
+      if ($null -ne $e -and $e.PSObject.Properties['audio_ms'] -and [double]$e.audio_ms -gt $StartupMs) { $times.Add([double]$e.audio_ms / 1000.0) }
+    }
+  }
+  [pscustomobject]@{ Count = $times.Count; AtSeconds = @($times.ToArray()); Disturbed = ($times.Count -gt 0) }
+}
+
+function Format-PackReferenceDisturbance {
+  param([string]$Label, $Disturbance)
+  $at = @(@($Disturbance.AtSeconds) | Select-Object -First 6 | ForEach-Object { $_.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + ' s' })
+  ('  {0}: {1} xrun(s) inside the recording ({2}{3}): the capture was disturbed' -f $Label, $Disturbance.Count, ($at -join ', '), $(if ($Disturbance.Count -gt 6) { ', ...' } else { '' }))
+}
+
+# Pure. Each argument is the compare.json of one pair, or $null when the pair could not be compared. -CpalReference and
+# -WasapiReference are the references' own json (optional): a disturbed reference turns a FAIL into INVALID (see the top).
 function Get-PackRefVerdict {
+  [CmdletBinding()]
+  param($AppCpal, $AppWasapi, $CpalWasapi, $CpalReference = $null, $WasapiReference = $null)
+  $v = Get-PackRefVerdictTable -AppCpal $AppCpal -AppWasapi $AppWasapi -CpalWasapi $CpalWasapi
+  $dc = Get-PackReferenceDisturbance -Reference $CpalReference
+  $dw = Get-PackReferenceDisturbance -Reference $WasapiReference
+  if (-not $dc.Disturbed -and -not $dw.Disturbed) { return $v }
+  $extra = New-Object System.Collections.Generic.List[string]
+  $which = New-Object System.Collections.Generic.List[string]
+  if ($dc.Disturbed) { $extra.Add((Format-PackReferenceDisturbance -Label 'cpal reference' -Disturbance $dc)); $which.Add('cpal') }
+  if ($dw.Disturbed) { $extra.Add((Format-PackReferenceDisturbance -Label 'WASAPI reference' -Disturbance $dw)); $which.Add('WASAPI') }
+  $lines = @(@($v.Lines) + @($extra.ToArray()))
+  if ($v.Verdict -eq 'FAIL') {
+    return [pscustomobject]@{ Verdict = 'INVALID'; Class = 'reference-disturbed'; Reason = ('the {0} reference recorded xruns inside the recording, so it is not a fair measure of the app (the table alone would say {1}: {2}); repeat the run' -f ($which -join ' and '), $v.Verdict, $v.Reason); Lines = $lines }
+  }
+  [pscustomobject]@{ Verdict = $v.Verdict; Class = $v.Class; Reason = $v.Reason; Lines = $lines }
+}
+
+function Get-PackRefVerdictTable {
   [CmdletBinding()]
   param($AppCpal, $AppWasapi, $CpalWasapi)
   $ac = Test-PackCompareEqual $AppCpal
@@ -113,4 +157,4 @@ function Get-PackDetectorLine {
   ('{0}: fired {1} time(s) ({2}); matched by a reference {3}, by both {4}; false alarms {5}; real dropouts the detector missed {6}{7}' -f $Kind, $Rates.Firings, $per, $Rates.Matched, $Rates.MatchedBoth, $Rates.FalseAlarms, $Rates.RealMissed, $(if ($Conditions) { "; $Conditions" } else { '' }))
 }
 
-Export-ModuleMember -Function Test-PackCompareEqual, Get-PackRefVerdict, ConvertFrom-PackSessionLog, Get-PackDetectorRates, Get-PackDetectorLine
+Export-ModuleMember -Function Test-PackCompareEqual, Get-PackReferenceDisturbance, Get-PackRefVerdictTable, Get-PackRefVerdict, ConvertFrom-PackSessionLog, Get-PackDetectorRates, Get-PackDetectorLine

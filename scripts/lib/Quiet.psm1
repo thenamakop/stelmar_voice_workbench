@@ -1,5 +1,6 @@
 # The quiet-machine rule and the driver guard shared by the gate scripts (owner, 17 and 19 Nov 2026).
 Set-StrictMode -Version Latest
+Import-Module (Join-Path $PSScriptRoot 'DisturbingPrograms.psm1')
 
 # The Intel and NVIDIA display drivers as Windows reports them: 'name=version' text, one entry per adapter.
 function Get-WbGpuDrivers {
@@ -12,6 +13,8 @@ function Get-WbGpuDrivers {
 #   Steam (steam, steamwebhelper, steamservice) and the wallpaper renderer (wallpaper32, wallpaper64, webwallpaper32)
 #   block the check; when one is running the check waits for the owner to close it, for at most $OwnerWaitMin minutes,
 #   then the run is refused. They are never stopped from here.
+#   Since 28 Nov 2026 the same wait applies to any program the graphics chips list and any program over 2 GB of memory that is not
+#   Windows or the gate's own (lib\DisturbingPrograms.psm1): a game ran beside both proof runs of the Phase 5 pack.
 #   wallpaperservice32 (Wallpaper Engine's background service, near 0% CPU) alone does not block: it is logged.
 #   Other reasons: after $FallbackAfterMin minutes of failed checks the run goes on when the host CPU is under
 #   $FallbackCpuMax percent and nothing named is busy (verdict 'fallback'); after $GiveUpMin minutes it is refused.
@@ -52,7 +55,7 @@ function Wait-WbQuiet {
     $max = ($samples | Measure-Object -Maximum).Maximum
     $elapsed = ((Get-Date) - $began).TotalMinutes
     $all = @(Get-Process -ErrorAction SilentlyContinue)
-    $owner = @($all | Where-Object { $_.ProcessName -match $blockRx } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
+    $owner = @(@($all | Where-Object { $_.ProcessName -match $blockRx } | ForEach-Object { $_.ProcessName }) + @(Get-WbRunningDisturbingPrograms) | Sort-Object -Unique)
     $logged = @($all | Where-Object { $_.ProcessName -match $loggedRx } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
     if ($owner.Count -gt 0) { if (-not $ownerSince) { $ownerSince = Get-Date } } else { $ownerSince = $null }
     $ownerWaited = $(if ($ownerSince) { ((Get-Date) - $ownerSince).TotalMinutes } else { 0.0 })

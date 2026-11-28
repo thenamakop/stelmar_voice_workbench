@@ -107,9 +107,17 @@ foreach ($v in $Variants) {
 foreach ($k in $Extra.Keys) { Copy-Into ([string]$Extra[$k]) ([string]$k) }
 
 # ---- Models (each is a public model; the list is the speed table's) ----
-$models = @('ggml-small.bin', 'ggml-medium.bin', 'ggml-large-v3-turbo-q5_0.bin', 'ggml-large-v3-q5_0.bin', 'converted\ggml-hinglish-q8_0.bin', 'ggml-silero-v6.2.0.bin')
+$models = @('ggml-small.bin', 'ggml-medium.bin', 'ggml-large-v3-turbo-q5_0.bin', 'ggml-large-v3-q5_0.bin', 'converted\ggml-hinglish-q8_0.bin', 'converted\ggml-small-q5_0.bin', 'ggml-silero-v6.2.0.bin')
 Copy-Into (Join-Path $repo 'models\manifest.json') 'models\manifest.json'
 if (-not $SkipModels) { foreach ($m in $models) { Copy-Into (Join-Path $art ('models\' + $m)) ('models\' + $m) } }
+# The Hinglish model is Apache 2.0: its notice and the saved copy of its model card go with the weights (request of 26 Nov 2026).
+# The notice is the repository's file; the card is copied unchanged from the models folder and is not committed.
+if (-not $SkipModels) {
+  Copy-Into (Join-Path $repo 'models\NOTICE-hinglish.txt') 'models\NOTICE-hinglish.txt'
+  $cardSrc = Join-Path $art 'models\converted\MODEL-CARD-whisper-hinglish-preview.md'
+  Copy-Into $cardSrc 'models\converted\MODEL-CARD-whisper-hinglish-preview.md'
+  if ((Get-Item -LiteralPath $cardSrc).Length -ne 5123) { Fail 'MODEL-CARD-whisper-hinglish-preview.md is not the saved card (5,123 bytes)' }
+}
 
 # ---- Clips (public FLEURS audio, CC BY 4.0) ----
 $allowedWav = New-Object System.Collections.Generic.List[string]
@@ -151,6 +159,19 @@ $entries = New-Object System.Collections.Generic.List[object]
 foreach ($f in @(Get-ChildItem -LiteralPath $Out -Recurse -File)) {
   $rel = ($f.FullName.Substring($Out.Length + 1) -replace '\\', '/')
   $entries.Add([ordered]@{ path = $rel; bytes = $f.Length; sha256 = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant() })
+}
+# Every model file that has an entry in models\manifest.json must be the file the manifest names (SHA-256 and size).
+if (-not $SkipModels) {
+  $mm = Get-Content -LiteralPath (Join-Path $repo 'models\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  foreach ($e in @($mm.models)) {
+    $rel = 'models/' + [string]$e.file
+    $hit = @($entries | Where-Object { $_.path -eq $rel })
+    if ($hit.Count -eq 0) { continue }
+    if ($hit[0].sha256 -ne ([string]$e.sha256).ToLowerInvariant() -or [int64]$hit[0].bytes -ne [int64]$e.bytes) { Fail ('the model file ' + $rel + ' does not match models\manifest.json (' + $e.id + ')') }
+  }
+  foreach ($need in @('models/converted/ggml-hinglish-q8_0.bin', 'models/converted/ggml-small-q5_0.bin', 'models/NOTICE-hinglish.txt', 'models/converted/MODEL-CARD-whisper-hinglish-preview.md')) {
+    if (@($entries | Where-Object { $_.path -eq $need }).Count -ne 1) { Fail ('the pack lacks ' + $need) }
+  }
 }
 $gatesInPack = @(@($manifest.gates) | Where-Object { Test-Path -LiteralPath (Join-Path $Out ('scripts\gate-pack\' + ([string]$_.script -replace '/', '\'))) } | ForEach-Object { [string]$_.id })
 $gatesMissing = @(@($manifest.gates) | Where-Object { $gatesInPack -notcontains [string]$_.id } | ForEach-Object { [string]$_.id })

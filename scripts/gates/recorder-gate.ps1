@@ -619,7 +619,7 @@ $verdict = $(if ($rv.Verdict -eq 'INVALID') { 'INVALID' } elseif ($pass) { 'PASS
 # cpal but not WASAPI is a fault the recorder shares with cpal (FAIL). Every other check still counts.
 $refV = $null
 if ($SecondReference) {
-  $refV = Get-PackRefVerdict -AppCpal $r.Compare -AppWasapi $r.Compare2 -CpalWasapi $r.CompareRefs
+  $refV = Get-PackRefVerdict -AppCpal $r.Compare -AppWasapi $r.Compare2 -CpalWasapi $r.CompareRefs -CpalReference $r.Reference -WasapiReference $r.Reference2
   $fidKey = @($checks.Keys | Where-Object { $_ -like 'fidelity:*' })
   $others = $true
   foreach ($k in $checks.Keys) { if ($fidKey -notcontains $k -and -not $checks[$k]) { $others = $false } }

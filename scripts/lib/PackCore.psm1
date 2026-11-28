@@ -523,11 +523,18 @@ function Test-PackIdle {
 # path, or keep the graphics chip busy: Wallpaper Engine used 45 to 90 percent of an integrated GPU's 3D engine with the machine idle,
 # found 18 Nov 2026; Lively Wallpaper, another animated-wallpaper app, and OBS Studio, a screen recorder, are listed too). The gate scripts refuse on their own; this tells
 # the person at the start. -Names is for tests.
+# Besides the names, the live check also reports (28 Nov 2026, a game ran beside both proof runs) any program the graphics chips list
+# and any program over 2 GB of memory, as "Name (graphics, over 2 GB RAM)": lib\DisturbingPrograms.psm1. -Extra is for tests.
 function Get-PackBlockingPrograms {
-  param([string[]]$Names = $null)
-  if ($null -eq $Names) { $Names = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName }) }
+  param([string[]]$Names = $null, [string[]]$Extra = $null)
+  if ($null -eq $Names) {
+    $Names = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName })
+    if ($null -eq $Extra) {
+      try { Import-Module (Join-Path $PSScriptRoot 'DisturbingPrograms.psm1'); $Extra = @(Get-WbRunningDisturbingPrograms) } catch { $Extra = @() }
+    }
+  }
   $rx = '^(LatMon|LatencyMon|RTSS|RTSSHooksLoader.*|MSIAfterburner|Steam|steamwebhelper|NahimicService|NahimicSvc.*|NahimicSmartAudio|A-Volute.*|AVolute.*|WavesSvc.*|DolbyDAX.*|SonicStudio.*|wallpaper32|wallpaper64|wallpaperservice32|webwallpaper32|webwallpaper64|Lively|obs32|obs64)$'
-  @($Names | Where-Object { $_ -match $rx } | Sort-Object -Unique)
+  @(@(@($Names | Where-Object { $_ -match $rx }) + @($Extra | Where-Object { $_ })) | Sort-Object -Unique)
 }
 
 # What Read-Host shows before the drive letter. Read-Host adds its own colon, so the text must not end with one

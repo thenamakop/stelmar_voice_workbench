@@ -129,6 +129,28 @@ pub struct PlanAction {
     pub lang: Option<String>,
     #[serde(default)]
     pub from: Option<String>,
+    /// `import_session` only: how many copies to import (default 1, at most `MAX_IMPORT_COPIES`). Each copy has its own
+    /// name (`<folder>-copy`, `<folder>-copy-2`, ...), also across repeated actions, so a queue that must have work
+    /// while a recording runs gets a backlog as large as the machine needs (the queue-soak gate sizes it from the
+    /// computer's own measured speed).
+    #[serde(default)]
+    pub copies: Option<u32>,
+}
+
+/// The most copies one `import_session` action imports.
+pub const MAX_IMPORT_COPIES: u32 = 40;
+
+/// The folder names of `count` copies of `base`, numbered from `first` (1 is `<base>-copy`, then `-copy-2`, ...).
+fn copy_names(base: &str, first: u32, count: u32) -> Vec<String> {
+    (first..first.saturating_add(count))
+        .map(|k| {
+            if k <= 1 {
+                format!("{base}-copy")
+            } else {
+                format!("{base}-copy-{k}")
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -144,6 +166,8 @@ struct Events {
     started: BTreeMap<String, Instant>,
     stopped: BTreeMap<String, Instant>,
     dirs: BTreeMap<String, PathBuf>,
+    /// Copies of each session imported so far (by title): the next copy's number is this plus one.
+    imports: BTreeMap<String, u32>,
 }
 
 /// Starts the day-plan thread if `WB_GATE_DAY_PLAN` is set.
@@ -366,20 +390,56 @@ fn fire(
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| std::env::temp_dir())
                 .join("import-source");
-            let name = format!(
-                "{}-copy",
-                dir.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("session")
-            );
-            let copy = copy_root.join(&name);
-            if let Err(e) = copy_session(&dir, &copy) {
-                return (Err(format!("copying {}: {e}", dir.display())), None);
+            let base = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("session")
+                .to_owned();
+            let want = action.copies.unwrap_or(1).clamp(1, MAX_IMPORT_COPIES);
+            // Reserve the numbers first, so a repeated action never meets a name that is taken.
+            let first = {
+                let mut ev = plock(events);
+                let used = ev.imports.entry(from.to_owned()).or_insert(0);
+                let first = *used + 1;
+                *used += want;
+                first
+            };
+            let mut imported_names = Vec::new();
+            for name in copy_names(&base, first, want) {
+                let copy = copy_root.join(&name);
+                if let Err(e) = copy_session(&dir, &copy) {
+                    return (
+                        Err(format!("copying {}: {e}", dir.display())),
+                        Some(format!("imported {} before it", imported_names.len())),
+                    );
+                }
+                match super::import_now(app, &copy.to_string_lossy()) {
+                    Ok(imported) => imported_names.push(imported),
+                    Err(e) => {
+                        return (
+                            Err(e),
+                            Some(format!(
+                                "source {}; imported {} before it",
+                                copy.display(),
+                                imported_names.len()
+                            )),
+                        );
+                    }
+                }
             }
-            match super::import_now(app, &copy.to_string_lossy()) {
-                Ok(imported) => (Ok(()), Some(format!("imported as {imported}"))),
-                Err(e) => (Err(e), Some(format!("source {}", copy.display()))),
-            }
+            (
+                Ok(()),
+                Some(format!(
+                    "imported {} cop{}: {}",
+                    imported_names.len(),
+                    if imported_names.len() == 1 {
+                        "y"
+                    } else {
+                        "ies"
+                    },
+                    imported_names.join(", ")
+                )),
+            )
         }
         other => (Err(format!("unknown action {other:?}")), None),
     }
@@ -458,6 +518,30 @@ mod tests {
         assert_eq!(plan.actions[0].on, None);
         assert_eq!(plan.actions[1].on.as_deref(), Some("stop"));
         assert_eq!(plan.actions[1].after_s, 0);
+    }
+
+    #[test]
+    fn import_copies_get_unique_names_across_actions() {
+        assert_eq!(copy_names("s", 1, 1), vec!["s-copy"]);
+        assert_eq!(
+            copy_names("s", 1, 3),
+            vec!["s-copy", "s-copy-2", "s-copy-3"]
+        );
+        // A second action continues the numbering where the first stopped.
+        assert_eq!(copy_names("s", 4, 2), vec!["s-copy-4", "s-copy-5"]);
+        assert!(copy_names("s", 1, 0).is_empty());
+    }
+
+    #[test]
+    fn an_import_action_reads_its_copies() {
+        let plan: DayPlan = serde_json::from_str(
+            r#"{"sessions":[{"title":"A","at_s":0,"duration_s":60}],
+                "actions":[{"session":"B","do":"import_session","from":"A","copies":5},
+                           {"session":"B","do":"import_session","from":"A"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.actions[0].copies, Some(5));
+        assert_eq!(plan.actions[1].copies, None);
     }
 
     #[test]

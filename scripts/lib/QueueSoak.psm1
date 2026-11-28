@@ -30,6 +30,7 @@ $script:GapLimitMs = 20000
 # Decoding of session 1 that must overlap the recording of session 2 for the run to have measured the queue under a
 # recording at all.
 $script:MinOverlapSeconds = 60
+$script:ImportMaxCopies = 12
 # Looks at the engine processes (one every 2 s) that must fall inside the recordings for the waiting rule to count as
 # observed: 20 looks is 40 s.
 $script:MinBatchSamples = 20
@@ -84,7 +85,10 @@ function New-WbQueueSoakPlan {
     [Parameter(Mandatory = $true)] [int]$Session2Seconds,
     [Parameter(Mandatory = $true)] [string]$RunDir,
     [Parameter(Mandatory = $true)] [string]$Device,
-    [string[]]$Languages = @('en', 'hi')
+    [string[]]$Languages = @('en', 'hi'),
+    # Copies of session 1 the app imports five seconds after session 2 starts (the backlog of earlier sessions that keeps
+    # the queue busy on a machine that decodes session 1 faster than session 2 begins); 0 = none.
+    [int]$ImportCopies = 0
   )
   $t = Get-WbQueueSoakTitles
   $sessions = @(
@@ -92,7 +96,45 @@ function New-WbQueueSoakPlan {
     [pscustomobject]@{ title = $t.Noise; seconds = $Session2Seconds; languages = $Languages }
   )
   $planned = @(New-WbDayPlanSessions -Sessions $sessions -RunDir $RunDir -Device $Device -Programme $false)
-  [ordered]@{ sessions = $planned; actions = @() }
+  $actions = @()
+  if ($ImportCopies -gt 0) { $actions = @([ordered]@{ session = $t.Noise; on = 'start'; after_s = 5; do = 'import_session'; from = $t.Speech; copies = $ImportCopies }) }
+  [ordered]@{ sessions = $planned; actions = $actions }
+}
+
+# The number of copies of session 1 to import when session 2 starts, from the machine's own measured speed (processing mode only).
+# Found 28 Nov 2026 on the RTX 4070: a 300 s session 1 gave the queue no unit while it recorded (a unit of an open recording needs
+# 420 s of closed audio, wb-queue/src/units.rs), the one unit after Stop took 25 to 50 s and ended 76 s before session 2 began, so
+# nothing was left to overlap and the gate was INVALID on every machine that decodes faster than about 0.1 to 0.2 times real time.
+# The backlog is real sessions imported through the app's own import path, as a day's earlier sessions arrive.
+#   Decision: the capability's decision object (languages.<l>.rolling.rtf_with_detection or .rtf); Settings: Get-WbQueueSoakSettings.
+#   The backlog should last about half of session 2 (at least 180 s) at HALF the measured decoding time per copy, because the quick
+#   check's speed is a bench figure and a warm engine can be twice as fast.
+function Get-WbQueueSoakImportCopies {
+  param(
+    $Decision,
+    [Parameter(Mandatory = $true)] $Settings,
+    [ValidateSet('processing', 'waiting')] [string]$Mode = 'processing',
+    [string[]]$Languages = @('en', 'hi'),
+    [double]$DefaultRtf = 0.5,
+    [int]$MaxCopies = $script:ImportMaxCopies
+  )
+  $rtf = $null
+  foreach ($l in $Languages) {
+    try {
+      $r = $Decision.languages.$l.rolling
+      $v = $null
+      if ($r.PSObject.Properties['rtf_with_detection']) { $v = $r.rtf_with_detection } elseif ($r.PSObject.Properties['rtf']) { $v = $r.rtf }
+      if ($null -ne $v -and [double]$v -gt 0 -and ($null -eq $rtf -or [double]$v -gt $rtf)) { $rtf = [double]$v }
+    } catch { }
+  }
+  $basis = 'measured by this machine''s quick check'
+  if ($null -eq $rtf) { $rtf = $DefaultRtf; $basis = ('the quick check gave no speed: {0} assumed' -f $DefaultRtf.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)) }
+  if ($Mode -ne 'processing') { return [pscustomobject]@{ Copies = 0; Rtf = $rtf; TargetSeconds = 0.0; Basis = $basis } }
+  $target = [math]::Max(180.0, 0.5 * [double]$Settings.Session2Seconds)
+  $per = 0.5 * [double]$Settings.Session1Seconds * $rtf
+  $n = [int][math]::Ceiling($target / $per)
+  $n = [math]::Max(1, [math]::Min($MaxCopies, $n))
+  [pscustomobject]@{ Copies = $n; Rtf = $rtf; TargetSeconds = $target; Basis = $basis }
 }
 
 # ---- the transcript of session 1 -------------------------------------------------------------------------------------
@@ -198,6 +240,15 @@ function ConvertFrom-WbQueueUnitLine {
   $m = [regex]::Match($Line, ('(?:^|\t)' + [regex]::Escape($Slug) + ': unit (\d+) of post-1 done in ([0-9.]+) s on (\w+)'))
   if (-not $m.Success) { return $null }
   [pscustomobject]@{ Unit = [int]$m.Groups[1].Value; Seconds = [double]::Parse($m.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture); Device = $m.Groups[3].Value }
+}
+
+# The same line of ANY job (session 1, a copy of it imported as backlog): Slug, Unit, Seconds, Device. The overlap with session 2 is
+# judged on the work of every job (28 Nov 2026).
+function ConvertFrom-WbAnyQueueUnitLine {
+  param([string]$Line)
+  $m = [regex]::Match($Line, '(?:^|\t)([A-Za-z0-9._-]+): unit (\d+) of post-\d+ done in ([0-9.]+) s on (\w+)')
+  if (-not $m.Success) { return $null }
+  [pscustomobject]@{ Slug = $m.Groups[1].Value; Unit = [int]$m.Groups[2].Value; Seconds = [double]::Parse($m.Groups[3].Value, [Globalization.CultureInfo]::InvariantCulture); Device = $m.Groups[4].Value }
 }
 
 function ConvertTo-WbClockMinutes {
@@ -428,7 +479,10 @@ function Get-WbQueueSoakVerdict {
     # True when the wait for session 1's transcript ended at its limit without the job being done; AppReadyClock is the
     # app's own "ready by" clock time read when session 1 stopped (or empty when it gave none).
     [bool]$WaitedOut = $false,
-    [string]$AppReadyClock = ''
+    [string]$AppReadyClock = '',
+    # Processing mode: the copies of session 1 the plan asked the app to import, and the error the import gave (empty = none).
+    [int]$ImportCopies = 0,
+    [string]$ImportError = ''
   )
   $fail = New-Object System.Collections.Generic.List[string]
   $invalid = New-Object System.Collections.Generic.List[string]
@@ -454,8 +508,11 @@ function Get-WbQueueSoakVerdict {
   }
   if ($Mode -eq 'processing') {
     $overlapOk = ($OverlapSeconds -ge $MinOverlapSeconds)
-    $checks[("the queue decoded session 1 while session 2 recorded (at least {0:n0} s)" -f $MinOverlapSeconds)] = $overlapOk
-    if (-not $overlapOk) { $invalid.Add(("the queue decoded session 1 for {0:n0} s while session 2 recorded (needs {1:n0} s): the run did not measure the recorder beside the queue" -f $OverlapSeconds, $MinOverlapSeconds)) }
+    $checks[("the queue decoded (session 1 or the imported backlog) while session 2 recorded (at least {0:n0} s)" -f $MinOverlapSeconds)] = $overlapOk
+    if (-not $overlapOk) {
+      $why = $(if ($ImportError) { " (the backlog of $ImportCopies copy(ies) of session 1 could not be imported: $ImportError)" } elseif ($ImportCopies -gt 0) { " (with a backlog of $ImportCopies copy(ies) of session 1)" } else { '' })
+      $invalid.Add(("the queue decoded for {0:n0} s while session 2 recorded (needs {1:n0} s){2}: the run did not measure the recorder beside the queue" -f $OverlapSeconds, $MinOverlapSeconds, $why))
+    }
   } else {
     # Waiting mode: the queue must stay out of the way of both recordings. A look that saw too little proves nothing.
     if ($null -eq $BatchObservation) {
@@ -474,7 +531,9 @@ function Get-WbQueueSoakVerdict {
 
 # Lines for the evidence: the information items (no bar) and what the run cost.
 function Get-WbQueueSoakInfoLines {
-  param($LogInfo, [double]$OverlapSeconds = 0, $Segments = $null, $Job = $null, [ValidateSet('processing', 'waiting')] [string]$Mode = 'processing', $BatchObservation = $null)
+  param($LogInfo, [double]$OverlapSeconds = 0, $Segments = $null, $Job = $null, [ValidateSet('processing', 'waiting')] [string]$Mode = 'processing', $BatchObservation = $null,
+    # Decoding of every job inside session 2 (the number the 60 s bar judges), the backlog copies and what the import said.
+    [double]$AnyOverlapSeconds = -1, $ImportInfo = $null)
   $l = New-Object System.Collections.Generic.List[string]
   $l.Add('machine mode: ' + (Get-WbQueueSoakModeText -Mode $Mode))
   if ($BatchObservation) {
@@ -492,10 +551,15 @@ function Get-WbQueueSoakInfoLines {
   if ($LogInfo -and $null -ne $LogInfo.EnginePeakMiB) { $l.Add(('  engine memory peak while session 1 was decoded: {0} MiB (the queue''s limit at its tightest: {1} MiB)' -f $LogInfo.EnginePeakMiB, $LogInfo.EngineLimitMiB)) }
   else { $l.Add('  engine memory peak: the log carries none') }
   $l.Add(('  decoding of session 1 inside the recording of session 2: {0:n0} s' -f $OverlapSeconds))
+  if ($AnyOverlapSeconds -ge 0) { $l.Add(('  decoding of any job (session 1 and the imported backlog) inside the recording of session 2: {0:n0} s' -f $AnyOverlapSeconds)) }
+  if ($ImportInfo) {
+    $l.Add(('  backlog: {0} cop{1} of session 1 imported when session 2 had started (sized from the machine''s own speed: {2:n2} times real time, {3}; the backlog should last about {4:n0} s at half that decoding time); the app said: {5}' -f $ImportInfo.Copies, $(if ([int]$ImportInfo.Copies -eq 1) { 'y' } else { 'ies' }), $ImportInfo.Rtf, $ImportInfo.Basis, $ImportInfo.TargetSeconds, $(if ($ImportInfo.Outcome) { $ImportInfo.Outcome } else { 'nothing (no outcome in the report)' })))
+    if ($null -ne $ImportInfo.CopyUnits) { $l.Add(('  units of the backlog finished in the log: {0}, {1:n0} s of decoding in all' -f $ImportInfo.CopyUnits, $ImportInfo.CopySeconds)) }
+  }
   if ($Segments) { $l.Add(('  session 1 transcript: {0} segments, largest gap {1:n1} s, first segment at {2}, last ends at {3} of {4:n1} s of audio' -f $Segments.Count, ($Segments.MaxGapMs / 1000.0), $(if ($null -ne $Segments.FirstStartMs) { ('{0:n1} s' -f ($Segments.FirstStartMs / 1000.0)) } else { 'n/a' }), $(if ($null -ne $Segments.LastEndMs) { ('{0:n1} s' -f ($Segments.LastEndMs / 1000.0)) } else { 'n/a' }), ($Segments.AudioMs / 1000.0))) }
   if ($Job) { $l.Add(('  job of session 1: state {0}, units {1} of {2}, cursor {3} of {4} ms' -f $Job.state, $Job.units_committed, $Job.units_total, $Job.cursor_ms, $Job.audio_ms)) }
   @($l.ToArray())
 }
 
 Import-Module (Join-Path $PSScriptRoot 'DaySim.psm1')
-Export-ModuleMember -Function Get-WbQueueSoakGapLimitMs, Get-WbQueueSoakMinOverlapSeconds, Get-WbQueueSoakSettings, Get-WbQueueSoakCapability, Get-WbQueueSoakTitles, New-WbQueueSoakPlan, Test-WbQueueSoakSegments, Get-WbQueueSoakJob, Test-WbQueueSoakJobComplete, Get-WbDecodeOverlapSeconds, ConvertFrom-WbQueueUnitLine, ConvertTo-WbClockMinutes, Get-WbQueueSoakLogInfo, Get-WbQueueSoakRecordingVerdict, Get-WbQueueSoakVerdict, Get-WbQueueSoakInfoLines, Get-WbQueueSoakMode, Get-WbQueueSoakModeText, Get-WbQueueSoakDecodeWaitMinutes, Get-WbEngineSubcommand, Get-WbBatchDuringRecording, ConvertFrom-WbQueueStopLine, Get-WbQueueSoakWaitLimit
+Export-ModuleMember -Function Get-WbQueueSoakGapLimitMs, Get-WbQueueSoakMinOverlapSeconds, Get-WbQueueSoakSettings, Get-WbQueueSoakCapability, Get-WbQueueSoakTitles, New-WbQueueSoakPlan, Test-WbQueueSoakSegments, Get-WbQueueSoakJob, Test-WbQueueSoakJobComplete, Get-WbDecodeOverlapSeconds, Get-WbQueueSoakImportCopies, ConvertFrom-WbAnyQueueUnitLine, ConvertFrom-WbQueueUnitLine, ConvertTo-WbClockMinutes, Get-WbQueueSoakLogInfo, Get-WbQueueSoakRecordingVerdict, Get-WbQueueSoakVerdict, Get-WbQueueSoakInfoLines, Get-WbQueueSoakMode, Get-WbQueueSoakModeText, Get-WbQueueSoakDecodeWaitMinutes, Get-WbEngineSubcommand, Get-WbBatchDuringRecording, ConvertFrom-WbQueueStopLine, Get-WbQueueSoakWaitLimit
