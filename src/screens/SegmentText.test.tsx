@@ -9,7 +9,7 @@ function block(text: string, mixed = false): HTMLElement {
 
 describe("SegmentText", () => {
   it("sizes every script from the body-large type token", () => {
-    for (const text of ["Good afternoon.", "आज हम बात करेंगे।", "اس مطالعے میں ہم نے"]) {
+    for (const text of ["Thank you all for coming.", "आज हम बात करेंगे।", "اس مطالعے میں ہم نے"]) {
       expect(block(text).style.fontSize).toBe("var(--fs-body-lg)");
     }
   });
