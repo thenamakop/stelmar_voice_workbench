@@ -141,8 +141,8 @@ pub fn plan_session(cap: &Capability, langs: &[Lang]) -> SessionPlan {
     let mut lags = false;
     // Phase 6a (9a): where the check chose the Hinglish model, these sessions run on it, so the dialog names it and the
     // ready time is its speed, not the ranked pick's. shortcut: `rtf` is the Hindi cell the check judged (the pair
-    // when a detector was accepted), a little slow for a Hindi-only session that loads the model alone; the estimate
-    // is long, never short.
+    // when a detector was accepted; only discrete cards have one). For a Hindi-only session that loads the model alone
+    // it is close to, and probably a little over, the real speed (under a minute at about 0.25).
     let hinglish = d
         .hinglish
         .chosen_model()
