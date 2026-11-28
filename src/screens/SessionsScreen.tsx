@@ -7,7 +7,7 @@ import type { QueueState } from "../queue/useQueue";
 import type { Recorder } from "../recording/useRecorder";
 import { useStartSession } from "../recording/useStartSession";
 import type { StartTarget } from "../recording/useStartSession";
-import { clockOf, groupDay, statusOf } from "../sessions/view";
+import { clockOf, groupDay, slotLabel, statusOf } from "../sessions/view";
 import type { ProgrammeLine, ProgrammeSession } from "../sessions/view";
 import { useSessionList } from "../sessions/useSessionList";
 import { MainWithSide, Note, Overline, PageHead } from "../shell/layout";
@@ -92,6 +92,7 @@ export function SessionsScreen({
       languages: item.languages,
       programmeId: item.id,
       scheduled: `${item.date}T${item.start}:00+05:30`,
+      slot: slotLabel(item),
     };
     start.open(target);
   };

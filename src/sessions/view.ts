@@ -84,3 +84,14 @@ export function statusOf(row: SessionRow | undefined): { label: string; tone: Ba
 export function clockOf(rfc3339: string): string {
   return rfc3339.slice(11, 16);
 }
+
+/** "08 FEB 2027 · 12:00–13:30 IST": the dialog's line under the title (design/mockups/start-session.html). */
+export function slotLabel(item: Pick<ProgrammeSession, "date" | "start" | "end">): string {
+  const day = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  }).format(new Date(`${item.date}T12:00:00+05:30`));
+  return `${day.toUpperCase()} · ${item.start}–${item.end} IST`;
+}

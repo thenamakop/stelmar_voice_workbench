@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRow } from "../ipc";
-import { groupDay, newestFirst, statusOf } from "./view";
+import { groupDay, newestFirst, slotLabel, statusOf } from "./view";
 import type { ProgrammeSession } from "./view";
 
 // Tests for src/sessions/view.ts (new in Phase 6a, no earlier test file). The user's instruction: "build the Sessions
@@ -89,5 +89,13 @@ describe("newestFirst", () => {
     const input = [a, b];
     expect(newestFirst(input).map((r) => r.dir)).toEqual(["b", "a"]);
     expect(input[0]).toBe(a);
+  });
+});
+
+describe("slotLabel", () => {
+  it("writes the date and the slot in IST as the mockup does", () => {
+    expect(slotLabel({ date: "2027-02-08", start: "12:00", end: "13:30" })).toBe(
+      "08 FEB 2027 · 12:00–13:30 IST",
+    );
   });
 });

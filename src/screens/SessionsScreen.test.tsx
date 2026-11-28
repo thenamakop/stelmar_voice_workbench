@@ -114,6 +114,16 @@ describe("Sessions: starting from a row", () => {
     );
     expect((within(dialog).getByLabelText(/Hall/) as HTMLInputElement).value).toBe("Audi 2");
     expect((within(dialog).getByRole("radio", { name: /Nastaliq/ }) as HTMLInputElement).checked).toBe(true);
+    // The header of design/mockups/start-session.html: the title and the slot in IST under it.
+    expect(within(dialog).getByText(/^\d\d [A-Z]{3} 2027 · \d\d:\d\d–\d\d:\d\d IST$/)).toBeTruthy();
+    expect(within(dialog).getAllByText("Urdu Poetry Hour").length).toBeGreaterThan(0);
+  });
+
+  it("shows no slot line when New Session opens the dialog", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: /New Session/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText(/ IST$/)).toBeNull();
   });
 
   it("does not keep the previous row's languages when another row opens the dialog", async () => {

@@ -5,7 +5,7 @@ import { px } from "../ds/units";
 import { sessionPlan } from "../ipc";
 import type { HindiUrduScript, InputDevice, SessionPlan } from "../ipc";
 import { format, initialChoice } from "../recording/format";
-import { Note } from "../shell/layout";
+import { Note, Overline } from "../shell/layout";
 import { LANG_NAME, recordPostText } from "../system/view";
 
 // Start Session dialog per design/mockups/start-session.html. Mode, devices, models and the ready time
@@ -36,6 +36,8 @@ export interface StartSessionDialogProps {
   initialHall?: string;
   /** The programme's languages for this session ("en", and one of "hi" or "ur"); English and Hindi when absent. */
   initialLanguages?: string[];
+  /** The programme slot ("08 FEB 2027 · 12:00–13:30 IST"), shown under the title when the dialog opens from a row. */
+  slot?: string;
 }
 
 const MODE_GROUP = "start-mode";
@@ -124,6 +126,7 @@ export function StartSessionDialog({
   initialTitle = "Unscheduled Session",
   initialHall = "",
   initialLanguages,
+  slot,
 }: StartSessionDialogProps) {
   const initial = initialChoice(initialLanguages);
   const [title, setTitle] = useState(initialTitle);
@@ -171,8 +174,25 @@ export function StartSessionDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      eyebrow={hall.trim() ? `Start recording · ${hall.trim()}` : "Start recording"}
-      title="Start Session"
+      eyebrow={<Overline>{hall.trim() ? `Start recording · ${hall.trim()}` : "Start recording"}</Overline>}
+      title={
+        <>
+          {title.trim() || "Start Session"}
+          {slot && (
+            <div
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontSize: 13,
+                lineHeight: px(20),
+                fontWeight: "var(--fw-regular)",
+                color: "var(--ink-600)",
+              }}
+            >
+              {slot}
+            </div>
+          )}
+        </>
+      }
       width={680}
       footer={
         <>

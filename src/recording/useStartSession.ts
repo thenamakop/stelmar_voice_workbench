@@ -10,6 +10,8 @@ export interface StartTarget {
   languages?: string[];
   programmeId?: string;
   scheduled?: string;
+  /** The programme slot as the dialog shows it under the title. */
+  slot?: string;
 }
 
 /**
@@ -66,6 +68,7 @@ export function useStartSession(recorder: Recorder, capability: CapabilityState,
     initialTitle: target?.title,
     initialHall: target?.hall,
     initialLanguages: target?.languages,
+    slot: target?.slot,
     onStart,
   };
   return { open, isOpen: target !== null, serial, deviceId, setDeviceId, dialogProps };
