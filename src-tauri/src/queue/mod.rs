@@ -884,6 +884,48 @@ fn wants_night(night: Option<JobState>, held: bool) -> bool {
     }
 }
 
+/// The reason a held night job is closed with when the profile no longer redoes its session at night (logged, shown by
+/// the Queue screen and kept in the job's note).
+const NIGHT_NOT_NEEDED: &str = "night pass not needed on this profile";
+
+/// What `night_step` does with a session whose rolling job is Done.
+#[derive(Debug, PartialEq, Eq)]
+enum NightNeed {
+    /// Plan its night pass with the rest.
+    Plan,
+    /// Its held night job has no night pass to wait for: close it.
+    NotNeeded,
+    Nothing,
+}
+
+/// A session decoded with the Hinglish model in the rolling pass has no more accurate night model, unless it fell back
+/// without it during the recording (it is then redone with it). A held night job of such a session would stay Paused
+/// for ever (the profile changed since the hold, for example after a new system check): it is closed.
+fn night_need(
+    night: Option<JobState>,
+    held: bool,
+    handled: bool,
+    uses_hinglish: bool,
+    fell_back: bool,
+) -> NightNeed {
+    if handled || !wants_night(night, held) {
+        NightNeed::Nothing
+    } else if !uses_hinglish || fell_back {
+        NightNeed::Plan
+    } else if night == Some(JobState::Paused) {
+        NightNeed::NotNeeded
+    } else {
+        NightNeed::Nothing
+    }
+}
+
+/// Parks a held night job with [`NIGHT_NOT_NEEDED`]; what it committed stays and the rolling transcript is the default
+/// revision. False when there was no held job to close.
+fn close_unneeded_night_job(q: &mut SessionQueue, now_ms: u64) -> bool {
+    q.park_held_night_job(NIGHT_NOT_NEEDED, now_ms)
+        .unwrap_or(false)
+}
+
 /// When the recording in `dir` was closed, in epoch milliseconds, from its `session.json`.
 fn closed_at_ms(dir: &Path) -> Option<u64> {
     let v: serde_json::Value =
@@ -975,6 +1017,7 @@ impl Queue {
         let mut rolling_pending = false;
         let mut last_end = 0u64;
         let mut candidates: Vec<usize> = Vec::new();
+        let mut not_needed: Vec<usize> = Vec::new();
         for (i, s) in open.iter().enumerate() {
             let Some(end) = s.ended_ms else {
                 rolling_pending = true;
@@ -995,19 +1038,32 @@ impl Queue {
                         .iter()
                         .find(|j| j.kind == JobKind::Night)
                         .map(|j| j.state);
-                    let wants_night = wants_night(night, s.night_cancelled);
-                    // A session decoded with the Hinglish model in the rolling pass has no more accurate night model.
-                    // (a session that fell back without the Hinglish model during the recording is redone with it)
-                    if !s.night_handled
-                        && wants_night
-                        && (!profile.uses_hinglish(&s.languages) || s.fell_back)
-                    {
-                        candidates.push(i);
+                    match night_need(
+                        night,
+                        s.night_cancelled,
+                        s.night_handled,
+                        profile.uses_hinglish(&s.languages),
+                        s.fell_back,
+                    ) {
+                        NightNeed::Plan => candidates.push(i),
+                        NightNeed::NotNeeded => not_needed.push(i),
+                        NightNeed::Nothing => {}
                     }
                 }
                 Some(JobState::Parked) | None => {}
                 Some(_) => rolling_pending = true,
             }
+        }
+        // A held night job nothing will plan again is closed now, not when the pass would start.
+        for i in not_needed {
+            if close_unneeded_night_job(&mut plock(&open[i].handle.queue), now) {
+                self.core.push_log(format!(
+                    "{}: {NIGHT_NOT_NEEDED}: the Hinglish model has no more accurate night model",
+                    open[i].name
+                ));
+            }
+            open[i].night_handled = true;
+            open[i].night_cancelled = false;
         }
         // The pass waits for the programme's last session to transcribe on the day of the last recorded session,
         // not only for the sessions that happened to be recorded (a 30-minute gap between two sessions must not
@@ -2447,6 +2503,54 @@ mod tests {
         assert!(!wants_night(Some(JobState::Queued), false));
         assert!(!wants_night(Some(JobState::Parked), false));
         assert!(wants_night(None, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Phase 6a: a held night job of a session the night pass no longer redoes (the profile now decodes its languages
+    /// with the Hinglish model, which has no more accurate night model) was never a candidate and stayed Paused for
+    /// ever, registered again at every restart. It is closed with the reason instead.
+    #[test]
+    fn a_held_night_job_the_profile_no_longer_needs_is_not_needed_and_the_rest_is_unchanged() {
+        use NightNeed::{NotNeeded, Nothing, Plan};
+        let held = Some(JobState::Paused);
+        // (night job, held, handled, profile uses the Hinglish model, fell back) -> what night_step does
+        assert_eq!(night_need(held, true, false, true, false), NotNeeded);
+        // A session that fell back is redone with the Hinglish model at night; a profile without it plans the pass.
+        assert_eq!(night_need(held, true, false, true, true), Plan);
+        assert_eq!(night_need(held, true, false, false, false), Plan);
+        // Nothing to close: already handled, not held, another state, or no night job (the Hinglish rolling pass is final).
+        assert_eq!(night_need(held, true, true, true, false), Nothing);
+        assert_eq!(night_need(held, false, false, true, false), Nothing);
+        assert_eq!(
+            night_need(Some(JobState::Queued), false, false, true, false),
+            Nothing
+        );
+        assert_eq!(night_need(None, false, false, true, false), Nothing);
+        assert_eq!(night_need(None, false, false, false, false), Plan);
+    }
+
+    #[test]
+    fn a_closed_unneeded_night_job_is_parked_with_its_reason_and_not_resumed_again() {
+        let root = resume_root("unneeded");
+        let dir = root.join("2027-02-08").join("hall-a__talk");
+        session_with_night_job(&dir, JobState::Done, "held");
+        assert_eq!(unfinished_sessions(&root).len(), 1);
+        let mut q = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)).unwrap();
+        assert!(close_unneeded_night_job(&mut q, 9));
+        let night = q
+            .jobs()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.kind == JobKind::Night)
+            .unwrap();
+        assert_eq!(night.state, JobState::Parked);
+        assert_eq!(night.error.as_deref(), Some(NIGHT_NOT_NEEDED));
+        drop(q);
+        // Parked is not picked up again, so the session is no longer registered at every restart.
+        assert!(unfinished_sessions(&root).is_empty());
+        // Nothing left to close: a second call does nothing.
+        let mut q = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)).unwrap();
+        assert!(!close_unneeded_night_job(&mut q, 10));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -335,6 +335,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&r);
     }
 
+    /// A night job closed with "night pass not needed on this profile" (Parked) leaves the session transcribed; the
+    /// listing names the night state and shows no error for it.
+    #[test]
+    fn a_parked_night_job_leaves_the_session_transcribed() {
+        let job = |kind, state, cursor_ms| JobSummary {
+            kind,
+            state,
+            cursor_ms,
+        };
+        let jobs = [
+            job(JobKind::Rolling, JobState::Done, 5),
+            job(JobKind::Night, JobState::Parked, 0),
+        ];
+        assert_eq!(
+            state_of_jobs(&jobs),
+            ("transcribed", Some(5), Some("parked"), None)
+        );
+    }
+
     #[test]
     fn state_follows_lock_closed_and_job_rows() {
         let r = root("states");
