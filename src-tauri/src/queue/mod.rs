@@ -837,6 +837,9 @@ impl Queue {
         let Some(profile) = self.profile() else {
             return false;
         };
+        if profile.record_only {
+            return true;
+        }
         match self.register(dir.clone(), languages, &profile) {
             Ok(()) => {
                 // A session whose recording ended before the restart gets its final cut.
@@ -847,7 +850,9 @@ impl Queue {
                         && !s.finished
                     {
                         s.finished = true;
-                        s.ended_ms = Some(clock_ms());
+                        // When the recording really ended (the night pass starts 30 minutes after the last session),
+                        // not when the app was opened again; imports have no `closed_at` and count from now.
+                        s.ended_ms = Some(closed_at_ms(&dir).unwrap_or_else(clock_ms));
                         self.manager.session_finished(&s.handle, s.job);
                     }
                 }
@@ -877,6 +882,14 @@ fn wants_night(night: Option<JobState>, held: bool) -> bool {
         Some(JobState::Paused) => held,
         Some(_) => false,
     }
+}
+
+/// When the recording in `dir` was closed, in epoch milliseconds, from its `session.json`.
+fn closed_at_ms(dir: &Path) -> Option<u64> {
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("session.json")).ok()?).ok()?;
+    let at = wb_recorder::util::parse_rfc3339(v.get("closed_at")?.as_str()?)?;
+    u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
 }
 
 /// A folder with no `session.json` (an old import) counts as closed; one whose `session.json` has no `closed_at`
@@ -2467,6 +2480,19 @@ mod tests {
             Some(true),
         );
         assert!(unfinished_sessions(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A restarted session counts as ended when its recording was closed: an overnight restart must not push the
+    /// night pass to the next day.
+    #[test]
+    fn a_restarted_session_ended_when_its_recording_was_closed() {
+        let root = resume_root("closed-at");
+        let dir = root.join("2027-02-08").join("hall-a__talk");
+        session_folder(&dir, JobState::Queued, Some(true));
+        // session_folder closes at 2027-02-08T12:00:00+05:30 = 06:30:00 UTC.
+        assert_eq!(closed_at_ms(&dir), Some(1_802_068_200_000));
+        assert_eq!(closed_at_ms(&root.join("nothing")), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

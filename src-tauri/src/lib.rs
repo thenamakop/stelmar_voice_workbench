@@ -196,31 +196,50 @@ mod acl_tests {
     /// `list_sessions` and `backup_check` were registered and never granted).
     #[test]
     fn every_registered_command_is_in_the_acl_list_and_granted() {
+        use std::collections::BTreeSet;
         let lib = include_str!("lib.rs");
         let handler = lib
             .split("generate_handler![")
             .nth(1)
             .and_then(|s| s.split(']').next())
             .unwrap_or_default();
-        let registered: Vec<&str> = handler
+        let registered: BTreeSet<String> = handler
             .lines()
             .map(str::trim)
-            .filter(|l| l.contains("::") && l.ends_with(','))
-            .filter_map(|l| l.trim_end_matches(',').rsplit("::").next())
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                l.trim_end_matches(',')
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect();
+        let build = include_str!("../build.rs");
+        let commands: BTreeSet<String> = build
+            .split("COMMANDS: &[&str] = &[")
+            .nth(1)
+            .and_then(|s| s.split("];").next())
+            .unwrap_or_default()
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        let capability = include_str!("../capabilities/default.json");
+        let granted: BTreeSet<String> = capability
+            .split('"')
+            .filter_map(|t| t.strip_prefix("allow-"))
+            .map(|t| t.replace('-', "_"))
             .collect();
         assert!(registered.len() > 25, "{registered:?}");
-        let build = include_str!("../build.rs");
-        let capability = include_str!("../capabilities/default.json");
-        for name in registered {
-            assert!(
-                build.contains(&format!("\"{name}\",")),
-                "{name} is not in COMMANDS in build.rs"
-            );
-            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
-            assert!(
-                capability.contains(&permission),
-                "{name} is not granted in capabilities/default.json"
-            );
-        }
+        assert_eq!(
+            registered, commands,
+            "handler list and COMMANDS in build.rs"
+        );
+        assert_eq!(
+            registered, granted,
+            "handler list and capabilities/default.json"
+        );
     }
 }

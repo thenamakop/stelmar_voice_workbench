@@ -295,8 +295,12 @@ pub fn recover_with_queue(
     match (&info, action) {
         (Some(info), _) => {
             // The options the session was started with sit in its folder (the start request is gone).
-            let (languages, script) =
-                crate::queue::read_expected_languages(&PathBuf::from(&info.dir));
+            let dir = PathBuf::from(&info.dir);
+            let (languages, script) = if dir.join("start-options.json").is_file() {
+                crate::queue::read_expected_languages(&dir)
+            } else {
+                (info.expected_languages.clone(), None)
+            };
             crate::queue::on_session_started(app, &info.dir, &languages, script.as_deref());
         }
         (None, recording::RecoverAction::Close) => crate::queue::resume_closed_session(app, dir),
