@@ -186,6 +186,8 @@ export function StartSessionDialog({
                 lineHeight: px(20),
                 fontWeight: "var(--fw-regular)",
                 color: "var(--ink-600)",
+                marginTop: 4,
+                marginBottom: 8,
               }}
             >
               {slot}
