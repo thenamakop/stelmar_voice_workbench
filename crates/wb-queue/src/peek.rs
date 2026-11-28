@@ -22,8 +22,14 @@ pub struct JobSummary {
 /// An error is a database that cannot be read at all (damaged, another schema).
 pub fn read_job_summaries(db: &Path) -> Result<Option<Vec<JobSummary>>> {
     match read(db) {
-        Err(rusqlite::Error::SqliteFailure(e, _))
-            if matches!(e.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>
+        // Busy or locked; read-only recovery of a crash's leftover WAL; or a writer still creating the tables.
+        Err(rusqlite::Error::SqliteFailure(e, msg))
+            if matches!(
+                e.code,
+                ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked | ErrorCode::ReadOnly
+            ) || msg
+                .as_deref()
+                .is_some_and(|m| m.starts_with("no such table")) =>
         {
             Ok(None)
         }
@@ -31,8 +37,48 @@ pub fn read_job_summaries(db: &Path) -> Result<Option<Vec<JobSummary>>> {
     }
 }
 
+/// A `file:` URI for `db` that SQLite opens as an immutable file: no `-wal` or `-shm` file is created or read.
+fn immutable_uri(db: &Path) -> String {
+    let path = db.to_string_lossy().replace('\\', "/");
+    let mut enc = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            '%' => enc.push_str("%25"),
+            '?' => enc.push_str("%3f"),
+            '#' => enc.push_str("%23"),
+            ' ' => enc.push_str("%20"),
+            c => enc.push(c),
+        }
+    }
+    let lead = if enc.starts_with('/') {
+        "file:"
+    } else {
+        "file:///"
+    };
+    format!("{lead}{enc}?immutable=1")
+}
+
 fn read(db: &Path) -> rusqlite::Result<Vec<JobSummary>> {
-    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // A WAL database opened even read-only creates `-wal` and `-shm` beside it, and those would join the session's
+    // backup mirror and manifest. A cleanly closed session has no `-wal` (the last connection checkpoints and removes it),
+    // so it is read as an immutable file. If a `-wal` exists the queue or a crash left it, and the normal read-only open
+    // is needed to see its pages.
+    // shortcut: an immutable read can see a torn page if the queue opens and writes the session during the read; that
+    // gives "unknown" for one poll, never a write.
+    let wal = db.with_file_name(format!(
+        "{}-wal",
+        db.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("transcript.db")
+    ));
+    let conn = if wal.exists() {
+        Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+    } else {
+        Connection::open_with_flags(
+            immutable_uri(db),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?
+    };
     conn.busy_timeout(Duration::ZERO)?;
     let mut st = conn.prepare("SELECT kind, state, cursor_ms FROM jobs ORDER BY position")?;
     let rows = st.query_map([], |r| {
@@ -105,7 +151,21 @@ mod tests {
             std::fs::read(&db).unwrap(),
             std::fs::metadata(&db).unwrap().modified().unwrap(),
         );
+        let files = |d: &Path| {
+            let mut v: Vec<_> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            v.sort();
+            v
+        };
+        let names = files(&dir);
         read_job_summaries(&db).unwrap();
+        assert_eq!(
+            files(&dir),
+            names,
+            "the listing left a new file beside the database"
+        );
         let after = (
             std::fs::read(&db).unwrap(),
             std::fs::metadata(&db).unwrap().modified().unwrap(),
@@ -127,6 +187,8 @@ mod tests {
                  BEGIN EXCLUSIVE;",
             )
             .unwrap();
+        // A database with a connection open has a `-wal` file; without one it would be read as an immutable file.
+        std::fs::write(dir.join("transcript.db-wal"), b"").unwrap();
         let t = Instant::now();
         let got = read_job_summaries(&db).unwrap();
         assert_eq!(got, None);
@@ -136,6 +198,15 @@ mod tests {
             t.elapsed()
         );
         drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_path_with_spaces_and_symbols_is_read() {
+        let dir = temp("peek uri #1 %");
+        db_with_a_job(&dir, JobState::Done);
+        let jobs = read_job_summaries(&dir.join("transcript.db")).unwrap();
+        assert_eq!(jobs.map(|j| j.len()), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

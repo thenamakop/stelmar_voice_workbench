@@ -1563,7 +1563,8 @@ impl Queue {
         plock(&self.open)
             .iter()
             .filter_map(|s| {
-                let jobs = plock(&s.handle.queue).jobs().ok()?;
+                // try_lock: a queue call that holds its mutex through an fsync must not make the listing wait; the file answers then.
+                let jobs = s.handle.queue.try_lock().ok()?.jobs().ok()?;
                 let jobs = jobs
                     .iter()
                     .map(|j| wb_queue::peek::JobSummary {

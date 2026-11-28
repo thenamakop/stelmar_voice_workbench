@@ -184,12 +184,14 @@ fn row_of(
     row.faster_machine = read_json(&dir.join(wb_queue::night::FASTER_MACHINE_FILE))
         .and_then(|v| v["reason"].as_str().map(str::to_owned));
 
-    if live(dir) {
-        row.state = "recording";
-        return row;
-    }
+    // A closed session has no lock to test (the recorder saves closed_at before it releases the lock), so the probe only
+    // runs for folders a recording or a crash left open.
     if row.closed_at.is_none() {
-        row.state = "interrupted";
+        row.state = if live(dir) {
+            "recording"
+        } else {
+            "interrupted"
+        };
         return row;
     }
     let jobs = match open_jobs.get(dir) {
@@ -226,6 +228,23 @@ pub fn list(
     rows
 }
 
+/// Whether another process holds the session's lock. Unlike `wb_recorder::session::is_live` this opens the lock file
+/// shared and never creates it, so the probe cannot make a Resume or a repair (which take the lock exclusively) fail for
+/// more than the instant the handle is open, and cannot bring back a lock file a clean close just removed.
+fn lock_is_held(dir: &Path) -> bool {
+    let path = dir.join(wb_recorder::session::LOCK_FILE);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        opts.share_mode(7);
+    }
+    // ERROR_SHARING_VIOLATION: the recorder holds the file with no sharing.
+    matches!(opts.open(&path), Err(e) if e.raw_os_error() == Some(32))
+}
+
 #[tauri::command]
 pub async fn list_sessions(app: AppHandle) -> Result<Vec<SessionRow>, String> {
     blocking("list_sessions", move || {
@@ -234,7 +253,7 @@ pub async fn list_sessions(app: AppHandle) -> Result<Vec<SessionRow>, String> {
             .try_state::<QueueState>()
             .map(|q| q.0.open_job_summaries())
             .unwrap_or_default();
-        Ok(list(&root, &wb_recorder::session::is_live, &open))
+        Ok(list(&root, &lock_is_held, &open))
     })
     .await
 }
@@ -476,6 +495,26 @@ mod tests {
              BEGIN EXCLUSIVE;",
         )
         .unwrap();
+        // A database with a connection open has a `-wal` file; without one the listing reads it as an immutable file.
+        std::fs::write(db.with_file_name("transcript.db-wal"), b"").unwrap();
         c
+    }
+
+    #[test]
+    fn the_lock_probe_sees_a_held_lock_and_leaves_resume_possible() {
+        let d = root("lock-probe");
+        assert!(!lock_is_held(&d), "no lock file, nothing held");
+        assert!(
+            !d.join(wb_recorder::session::LOCK_FILE).exists(),
+            "the probe must not create the lock"
+        );
+        let held = wb_recorder::session::SessionLock::acquire(&d).unwrap();
+        assert!(lock_is_held(&d));
+        held.release();
+        // A leftover lock file nobody holds (a crash): not held, and a Resume can still take it after the probe.
+        std::fs::write(d.join(wb_recorder::session::LOCK_FILE), b"").unwrap();
+        assert!(!lock_is_held(&d));
+        assert!(wb_recorder::session::SessionLock::acquire(&d).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
