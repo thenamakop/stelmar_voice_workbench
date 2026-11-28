@@ -134,6 +134,10 @@ try {
         [pscustomobject]@{ id = 2; session = 'queue-soak-noise'; revision = 'post-1'; kind = 'rolling'; state = 'running'; audio_ms = 300000; cursor_ms = 120000; units_committed = 0; units_total = 2; error = $null }) } } }
   $job = Get-WbQueueSoakJob -Report $report -Slug 'queue-soak-speech' -Revision 'post-1'
   Check 'the job of session 1 is found by its folder name and revision' ($job -and $job.id -eq 1)
+  $keyed = [pscustomobject]@{ queue = [pscustomobject]@{ snapshot = [pscustomobject]@{ jobs = @(
+        [pscustomobject]@{ id = 7; session = '2027-02-08/queue-soak-speech'; revision = 'post-1'; kind = 'rolling'; state = 'done' },
+        [pscustomobject]@{ id = 8; session = 'queue-soak-speech-copy'; revision = 'post-1'; kind = 'import'; state = 'running' }) } } }
+  Check 'the job of a session the queue names by day and folder is found by the folder name, and a copy is not mistaken for it' ((Get-WbQueueSoakJob -Report $keyed -Slug 'queue-soak-speech' -Revision 'post-1').id -eq 7)
   Check 'no job for another revision' ($null -eq (Get-WbQueueSoakJob -Report $report -Slug 'queue-soak-speech' -Revision 'post-2'))
   Check 'no report, no job' ($null -eq (Get-WbQueueSoakJob -Report $null -Slug 'queue-soak-speech'))
   Check 'a done job at the end of the audio with every unit committed is complete' ((Test-WbQueueSoakJobComplete -Job $job).Ok)
@@ -193,6 +197,20 @@ try {
   Check 'the pause finder''s peak and limit (another engine) are not mixed into the batch units'' (104 MiB and 1128 MiB)' ($pf.EnginePeakMiB -eq 1535 -and $pf.EngineLimitMiB -eq 3000)
   $late = Get-WbQueueSoakLogInfo -Lines @("23:55${tab}${slug}: stopped. All transcripts ready by 23:58 IST", "00:03${tab}${slug}: post-1 transcript complete") -Slug $slug
   Check 'the estimate error survives midnight (23:58 to 00:03 = +5 min)' ($late.EstimateErrorMinutes -eq 5)
+  # Phase 6a: a recorded session is named "<day>/<folder>" in the log, an imported copy by its folder.
+  $day = '2027-02-08/'
+  $kl = @(
+    "10:08${tab}${day}${slug}: stopped. All transcripts ready by 10:13 IST",
+    "10:11${tab}${day}${slug}: unit 0 of post-1 done in 243.1 s on gpu (1 restart(s), engine peak 1535 MiB against limit 3106 MiB)",
+    "10:12${tab}${slug}-copy: unit 0 of post-1 done in 90.0 s on cpu (0 restart(s), engine peak 900 MiB against limit 3000 MiB)",
+    "10:20${tab}${day}${slug}: post-1 transcript complete")
+  $kui = ConvertFrom-WbQueueUnitLine -Line $kl[1] -Slug $slug
+  Check 'the unit line of a session named by day and folder is read' ($kui -and $kui.Unit -eq 0 -and $kui.Device -eq 'gpu')
+  Check 'the unit line of an imported copy is not read as session 1' ($null -eq (ConvertFrom-WbQueueUnitLine -Line $kl[2] -Slug $slug))
+  Check 'the any-job reader gives the folder name without the day' ((ConvertFrom-WbAnyQueueUnitLine -Line $kl[1]).Slug -eq $slug -and (ConvertFrom-WbAnyQueueUnitLine -Line $kl[2]).Slug -eq "${slug}-copy")
+  Check 'the stop line of a session named by day and folder is read' ((ConvertFrom-WbQueueStopLine -Line $kl[0] -Slug $slug).ReadyByClock -eq '10:13')
+  $kli = Get-WbQueueSoakLogInfo -Lines $kl -Slug $slug
+  Check 'the log information of a session named by day and folder carries its estimate error and peak' ($kli.EstimateErrorMinutes -eq 7 -and $kli.EnginePeakMiB -eq 1535)
   $none = Get-WbQueueSoakLogInfo -Lines @() -Slug $slug
   Check 'an empty log gives no estimate and no peak, without an error' ($null -eq $none.EstimateErrorMinutes -and $null -eq $none.EnginePeakMiB)
 

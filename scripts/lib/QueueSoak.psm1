@@ -177,14 +177,15 @@ function Test-WbQueueSoakSegments {
 }
 
 # The job of a session and revision in the queue report (report.json: queue.snapshot.jobs). $Slug is the folder name of
-# the session. Null when the report has no such job.
+# the session; the queue names a recorded session by its day and folder ("2027-02-08/queue-soak-speech", Phase 6a) and an
+# imported copy by its folder, so the last part is compared. Null when the report has no such job.
 function Get-WbQueueSoakJob {
   param($Report, [Parameter(Mandatory = $true)] [string]$Slug, [string]$Revision = 'post-1')
   if ($null -eq $Report -or -not $Report.PSObject.Properties['queue']) { return $null }
   $q = $Report.queue
   if ($null -eq $q -or -not $q.PSObject.Properties['snapshot'] -or $null -eq $q.snapshot) { return $null }
   if (-not $q.snapshot.PSObject.Properties['jobs']) { return $null }
-  @(@($q.snapshot.jobs) | Where-Object { $_.session -eq $Slug -and $_.revision -eq $Revision }) | Select-Object -First 1
+  @(@($q.snapshot.jobs) | Where-Object { ([string]$_.session -replace '^.*/', '') -eq $Slug -and $_.revision -eq $Revision }) | Select-Object -First 1
 }
 
 # Is the job finished in full: state done, the cursor at the end of the audio, every unit committed, no error.
@@ -237,7 +238,7 @@ function Get-WbDecodeOverlapSeconds {
 # caller, which knows when it read the line).
 function ConvertFrom-WbQueueUnitLine {
   param([string]$Line, [Parameter(Mandatory = $true)] [string]$Slug)
-  $m = [regex]::Match($Line, ('(?:^|\t)' + [regex]::Escape($Slug) + ': unit (\d+) of post-1 done in ([0-9.]+) s on (\w+)'))
+  $m = [regex]::Match($Line, ('(?:^|\t)(?:\d{4}-\d{2}-\d{2}/)?' + [regex]::Escape($Slug) + ': unit (\d+) of post-1 done in ([0-9.]+) s on (\w+)'))
   if (-not $m.Success) { return $null }
   [pscustomobject]@{ Unit = [int]$m.Groups[1].Value; Seconds = [double]::Parse($m.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture); Device = $m.Groups[3].Value }
 }
@@ -246,7 +247,7 @@ function ConvertFrom-WbQueueUnitLine {
 # judged on the work of every job (28 Nov 2026).
 function ConvertFrom-WbAnyQueueUnitLine {
   param([string]$Line)
-  $m = [regex]::Match($Line, '(?:^|\t)([A-Za-z0-9._-]+): unit (\d+) of post-\d+ done in ([0-9.]+) s on (\w+)')
+  $m = [regex]::Match($Line, '(?:^|\t)(?:\d{4}-\d{2}-\d{2}/)?([A-Za-z0-9._-]+): unit (\d+) of post-\d+ done in ([0-9.]+) s on (\w+)')
   if (-not $m.Success) { return $null }
   [pscustomobject]@{ Slug = $m.Groups[1].Value; Unit = [int]$m.Groups[2].Value; Seconds = [double]::Parse($m.Groups[3].Value, [Globalization.CultureInfo]::InvariantCulture); Device = $m.Groups[4].Value }
 }
@@ -269,9 +270,9 @@ function Get-WbQueueSoakLogInfo {
     # Only the lines of a finished unit: the pause finder's lines carry another engine's peak and limit (104 MiB, 1128 MiB).
     $p = [regex]::Match($l, 'unit \d+ of post-\d+ done in .*engine peak (\d+) MiB against limit (\d+) MiB')
     if ($p.Success -and $l -match [regex]::Escape($Slug)) { $peaks += [int]$p.Groups[1].Value; $limits += [int]$p.Groups[2].Value }
-    $e = [regex]::Match($l, ('^(\d{1,2}:\d{2})\s+' + [regex]::Escape($Slug) + ': stopped\. All transcripts ready by (\d{1,2}:\d{2}) IST'))
+    $e = [regex]::Match($l, ('^(\d{1,2}:\d{2})\s+(?:\d{4}-\d{2}-\d{2}/)?' + [regex]::Escape($Slug) + ': stopped\. All transcripts ready by (\d{1,2}:\d{2}) IST'))
     if ($e.Success -and $null -eq $estimateClock) { $estimateClock = [pscustomobject]@{ At = $e.Groups[1].Value; ReadyBy = $e.Groups[2].Value } }
-    $c = [regex]::Match($l, ('^(\d{1,2}:\d{2})\s+' + [regex]::Escape($Slug) + ': post-1 transcript complete'))
+    $c = [regex]::Match($l, ('^(\d{1,2}:\d{2})\s+(?:\d{4}-\d{2}-\d{2}/)?' + [regex]::Escape($Slug) + ': post-1 transcript complete'))
     if ($c.Success) { $completeClock = $c.Groups[1].Value }
   }
   $errMin = $null
@@ -437,7 +438,7 @@ function Get-WbBatchDuringRecording {
 # clock is the app's (the gate's offset puts it at 10:00 for the first session). $null when the line is not that.
 function ConvertFrom-WbQueueStopLine {
   param([string]$Line, [Parameter(Mandatory = $true)] [string]$Slug)
-  $m = [regex]::Match($Line, ('^(\d{1,2}:\d{2})\s+' + [regex]::Escape($Slug) + ': stopped\. All transcripts ready by (\d{1,2}:\d{2}) IST'))
+  $m = [regex]::Match($Line, ('^(\d{1,2}:\d{2})\s+(?:\d{4}-\d{2}-\d{2}/)?' + [regex]::Escape($Slug) + ': stopped\. All transcripts ready by (\d{1,2}:\d{2}) IST'))
   if (-not $m.Success) { return $null }
   [pscustomobject]@{ StopClock = $m.Groups[1].Value; ReadyByClock = $m.Groups[2].Value }
 }
