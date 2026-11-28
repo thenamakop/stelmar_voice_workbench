@@ -39,6 +39,110 @@ export const BACKUP_MATCH: BackupCheck = {
   bytes_hashed: 3_000_000,
 };
 
+function sessionRow(over: Partial<SessionRow>): SessionRow {
+  return {
+    dir: "D:/STELMAR/Recordings/2027-02-08/x",
+    name: "2027-02-08/x",
+    programme_id: null,
+    title: "x",
+    hall: null,
+    scheduled: null,
+    date_ist: "2027-02-08",
+    opened_at: "2027-02-08T10:00:03+05:30",
+    closed_at: "2027-02-08T11:30:00+05:30",
+    expected_languages: ["en", "hi"],
+    script: "devanagari",
+    mode: "record_post",
+    audio_ms: 5_400_000,
+    parts: 9,
+    state: "transcribed",
+    rolling_cursor_ms: 5_400_000,
+    night: null,
+    faster_machine: null,
+    error: null,
+    ...over,
+  };
+}
+
+/** A day-1 folder for the Playwright screenshots: finished, running, a parallel item in two halls, one unplanned. */
+export const MIXED_SESSIONS: SessionRow[] = [
+  sessionRow({
+    name: "2027-02-08/auditorium__inaugural-session",
+    programme_id: "2027-02-08__inaugural-session-inaugural-keynote",
+    title: "Inaugural Session & Inaugural Keynote",
+    hall: "Auditorium",
+    state: "transcribed",
+    night: "queued",
+  }),
+  sessionRow({
+    name: "2027-02-08/hall-b__parallel-track-sessions-i",
+    dir: "D:/STELMAR/Recordings/2027-02-08/hall-b__parallel-track-sessions-i",
+    programme_id: "2027-02-08__parallel-track-sessions-i",
+    title: "Parallel Track Sessions I",
+    hall: "Seminar Hall B",
+    opened_at: "2027-02-08T12:01:10+05:30",
+    closed_at: "2027-02-08T13:29:40+05:30",
+    state: "transcribing",
+    rolling_cursor_ms: 2_400_000,
+    faster_machine: "The night pass would not finish before morning on this computer.",
+  }),
+  sessionRow({
+    name: "2027-02-08/hall-c__parallel-track-sessions-i",
+    dir: "D:/STELMAR/Recordings/2027-02-08/hall-c__parallel-track-sessions-i",
+    programme_id: "2027-02-08__parallel-track-sessions-i",
+    title: "Parallel Track Sessions I",
+    hall: "Seminar Hall C",
+    opened_at: "2027-02-08T12:03:00+05:30",
+    closed_at: "2027-02-08T13:30:00+05:30",
+    state: "recorded",
+    expected_languages: ["en", "ur"],
+    script: "nastaliq",
+  }),
+  sessionRow({
+    name: "2027-02-08/unscheduled-session",
+    dir: "D:/STELMAR/Recordings/2027-02-08/unscheduled-session",
+    title: "Unscheduled Session",
+    opened_at: "2027-02-08T17:40:00+05:30",
+    closed_at: null,
+    state: "interrupted",
+  }),
+];
+
+export const BACKUP_DIFF: BackupCheck = {
+  ...BACKUP_MATCH,
+  all_match: false,
+  files_checked: 9,
+  sessions: [
+    {
+      name: "2027-02-08/auditorium__inaugural-session",
+      files_checked: 9,
+      skipped: null,
+      differences: [
+        {
+          file: "part-004.wav",
+          kind: "differs",
+          primary_sha256: "9f2c41a07be3d1c5",
+          backup_sha256: "11d0be75e4a29c80",
+        },
+        {
+          file: "part-007.wav",
+          kind: "missing_in_backup",
+          primary_sha256: "a3b5e60c2f9d7714",
+          backup_sha256: null,
+        },
+      ],
+    },
+  ],
+};
+
+export const BACKUP_STOPPED: BackupCheck = {
+  ...BACKUP_MATCH,
+  state: "stopped",
+  stopped: "stopped: a recording started",
+  all_match: false,
+  files_checked: 4,
+};
+
 export interface MockOptions {
   /** capability.json exists (or the lookup fails with this error). */
   profile?: boolean | Error;

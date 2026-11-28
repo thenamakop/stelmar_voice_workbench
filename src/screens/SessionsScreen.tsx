@@ -245,12 +245,15 @@ function RecordedLine({ row, indented = false }: { row: SessionRow; indented?: b
       style={{
         display: "flex",
         alignItems: "center",
-        gap: 12,
+        flexWrap: "wrap",
+        columnGap: 12,
+        rowGap: 4,
         padding: px(10, 0),
         marginLeft: indented ? 24 : 0,
         borderBottom: "var(--border-w) solid var(--border-hairline)",
         fontSize: 14,
         color: "var(--text-secondary)",
+        whiteSpace: "nowrap",
       }}
     >
       <span dir="auto" style={{ color: "var(--text-primary)", fontWeight: "var(--fw-semibold)" }}>
