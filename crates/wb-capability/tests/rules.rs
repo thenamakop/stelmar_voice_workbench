@@ -1626,3 +1626,86 @@ fn the_faster_machine_sentence_appears_at_most_once_per_verdict() {
         );
     }
 }
+
+fn hinglish_chosen() -> Capability {
+    let p = legion_with_card(8.0, Some(("hinglish-q8_0", 2.67)));
+    let c = cap(p, false);
+    assert_eq!(c.decision.hinglish.chosen_model(), Some("hinglish-q8_0"));
+    c
+}
+
+/// Phase 6a (9a): the dialog names the model and the ready time of the Hinglish model for Hindi-only and for English + Hindi
+/// sessions, the ones the queue decodes with it.
+#[test]
+fn the_plan_uses_the_hinglish_model_for_hindi_only() {
+    let c = hinglish_chosen();
+    let ranked = rolling_of(&c.decision, Lang::Hi).model.clone();
+    assert_ne!(ranked, "hinglish-q8_0", "the ranked pick is another model");
+    let plan = plan_session(&c, &[Lang::Hi]);
+    assert_eq!(plan.models.len(), 1);
+    assert_eq!(
+        (plan.models[0].lang, plan.models[0].model.as_str()),
+        (Lang::Hi, "hinglish-q8_0")
+    );
+    let rtf = c.decision.hinglish.rtf.unwrap();
+    assert_eq!(plan.ready_after_stop_min, Some(ready_after_stop_min(rtf)));
+    assert!(!plan.lags);
+}
+
+#[test]
+fn the_plan_pairs_the_detector_with_the_hinglish_model_for_english_and_hindi() {
+    let c = hinglish_chosen();
+    let plan = plan_session(&c, &[Lang::En, Lang::Hi]);
+    let by = |l: Lang| {
+        plan.models
+            .iter()
+            .find(|m| m.lang == l)
+            .unwrap()
+            .model
+            .clone()
+    };
+    assert_eq!(by(Lang::Hi), "hinglish-q8_0");
+    assert_eq!(
+        by(Lang::En),
+        c.decision
+            .hinglish
+            .chosen_detector()
+            .unwrap_or("hinglish-q8_0")
+    );
+    let rtf = c.decision.hinglish.rtf.unwrap();
+    assert_eq!(plan.ready_after_stop_min, Some(ready_after_stop_min(rtf)));
+}
+
+#[test]
+fn the_plan_keeps_the_ranked_picks_for_english_urdu_and_when_hinglish_was_not_chosen() {
+    let c = hinglish_chosen();
+    for langs in [vec![Lang::En], vec![Lang::Ur]] {
+        let plan = plan_session(&c, &langs);
+        for m in &plan.models {
+            assert_eq!(m.model, rolling_of(&c.decision, m.lang).model, "{langs:?}");
+        }
+    }
+    let none = cap(legion_with_card(8.0, None), false);
+    assert_eq!(none.decision.hinglish.chosen_model(), None);
+    for langs in [vec![Lang::Hi], vec![Lang::En, Lang::Hi]] {
+        let plan = plan_session(&none, &langs);
+        assert_eq!(plan.models.len(), langs.len());
+        for m in &plan.models {
+            assert_eq!(
+                m.model,
+                rolling_of(&none.decision, m.lang).model,
+                "{langs:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_hinglish_session_rule_is_english_with_hindi_or_hindi_alone() {
+    assert!(is_hinglish_session(&[Lang::Hi]));
+    assert!(is_hinglish_session(&[Lang::En, Lang::Hi]));
+    assert!(!is_hinglish_session(&[Lang::En]));
+    assert!(!is_hinglish_session(&[Lang::Ur]));
+    assert!(!is_hinglish_session(&[Lang::En, Lang::Ur]));
+    assert!(!is_hinglish_session(&[]));
+}

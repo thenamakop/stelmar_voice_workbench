@@ -18,8 +18,8 @@ pub use rules::{
     model_fits, model_fits_card, ready_after_stop_min, vram_fits,
 };
 pub use session::{
-    HindiUrduScript, LiveState, SessionModel, SessionPlan, live_state_for, override_applies,
-    override_enabled, plan_session, session_langs, set_override,
+    HindiUrduScript, LiveState, SessionModel, SessionPlan, is_hinglish_session, live_state_for,
+    override_applies, override_enabled, plan_session, session_langs, set_override,
 };
 pub use types::*;
 

@@ -2274,6 +2274,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Phase 6a (9a): the Start Session dialog (`wb_capability::is_hinglish_session`) and the queue (`uses_hinglish`) must
+    /// agree on which sessions the Hinglish model decodes, for every set of languages.
+    #[test]
+    fn the_dialog_and_the_queue_agree_on_which_sessions_use_the_hinglish_model() {
+        use wb_capability::Lang;
+        let p = profile_of(include_str!(
+            "../../../crates/wb-capability/fixtures/tier-g.json"
+        ));
+        let all = [(Lang::En, "en"), (Lang::Hi, "hi"), (Lang::Ur, "ur")];
+        for mask in 0..8u8 {
+            let picked: Vec<(Lang, &str)> = all
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, l)| *l)
+                .collect();
+            let langs: Vec<Lang> = picked.iter().map(|(l, _)| *l).collect();
+            let codes: Vec<String> = picked.iter().map(|(_, c)| (*c).to_owned()).collect();
+            assert_eq!(
+                wb_capability::is_hinglish_session(&langs),
+                p.uses_hinglish(&codes),
+                "{codes:?}"
+            );
+        }
+    }
+
     /// The night pass of a recorded session runs after its rolling job is done: a restart must pick that job up too.
     #[test]
     fn a_dated_session_with_a_queued_night_job_is_resumed() {
