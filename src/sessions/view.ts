@@ -39,6 +39,11 @@ export const STATE_TONE: Record<SessionStateName | "not_started", BadgeTone> = {
   unknown: "neutral",
 };
 
+/** Whether the programme expects a recording of this item (`transcribe` is false for Registration, Lunch and the like). */
+export function isRecordable(item: Pick<ProgrammeSession, "transcribe">): boolean {
+  return item.transcribe !== false;
+}
+
 /** The newest session first (opened_at is RFC 3339 with the IST offset, so text order is time order). */
 export function newestFirst(rows: SessionRow[]): SessionRow[] {
   return [...rows].sort((a, b) => b.opened_at.localeCompare(a.opened_at));

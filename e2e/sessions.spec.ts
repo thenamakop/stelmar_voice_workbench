@@ -34,6 +34,9 @@ test("Sessions screen with a mixed day (screenshot)", async ({ page }) => {
   await expect(page.getByText("Seminar Hall B")).toBeVisible();
   await expect(page.getByText("Seminar Hall C")).toBeVisible();
   await expect(page.getByText("Other sessions")).toBeVisible();
+  // Registration, Networking Tea and Lunch are not transcribed: "Not recorded", no Start button (owner's decision A).
+  await expect(page.getByText("Not recorded", { exact: true })).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "Start recording: Lunch" })).toHaveCount(0);
   await fontsReady(page);
   await page.screenshot({ path: `${SHOTS}/sessions-day1-mixed.png` });
   expect(remote).toEqual([]);

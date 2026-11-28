@@ -7,7 +7,7 @@ import type { QueueState } from "../queue/useQueue";
 import type { Recorder } from "../recording/useRecorder";
 import { useStartSession } from "../recording/useStartSession";
 import type { StartTarget } from "../recording/useStartSession";
-import { clockOf, groupDay, slotLabel, statusOf } from "../sessions/view";
+import { clockOf, groupDay, isRecordable, slotLabel, statusOf } from "../sessions/view";
 import type { ProgrammeLine, ProgrammeSession } from "../sessions/view";
 import { useSessionList } from "../sessions/useSessionList";
 import { MainWithSide, Note, Overline, PageHead } from "../shell/layout";
@@ -190,11 +190,17 @@ function Line({
 }) {
   const { item, recorded } = line;
   const parallel = !!item.parallel;
+  // The programme does not transcribe this item (Registration, Networking Tea, Lunch, Poster Session): it says so and has
+  // no Start button; New Session covers an unplanned recording (owner's decision A, 29 Nov 2026).
+  const recordable = isRecordable(item);
   // A parallel item is one recording per hall: each is its own line, and the item's own line only starts another.
   const status = parallel ? undefined : recorded[0];
-  const shown = loaded
-    ? statusOf(status)
-    : { label: failed ? "Unknown" : "Reading…", tone: "neutral" as const, dot: false };
+  const shown =
+    !recordable && !status
+      ? { label: "Not recorded", tone: "neutral" as const, dot: false }
+      : loaded
+        ? statusOf(status)
+        : { label: failed ? "Unknown" : "Reading…", tone: "neutral" as const, dot: false };
   const extra = parallel ? recorded : recorded.slice(1);
   return (
     <div>
@@ -235,14 +241,16 @@ function Line({
               <Badge tone="warning">Faster machine</Badge>
             </Tooltip>
           )}
-          <StartButton
-            recording={recording}
-            onClick={onStart}
-            iconLeft="circle"
-            label={`Start recording: ${item.title}`}
-          >
-            {parallel ? "Start in a Hall…" : "Start"}
-          </StartButton>
+          {recordable && (
+            <StartButton
+              recording={recording}
+              onClick={onStart}
+              iconLeft="circle"
+              label={`Start recording: ${item.title}`}
+            >
+              {parallel ? "Start in a Hall…" : "Start"}
+            </StartButton>
+          )}
         </div>
       </div>
       {extra.map((r) => (

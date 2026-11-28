@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRow } from "../ipc";
-import { groupDay, newestFirst, slotLabel, statusOf } from "./view";
+import { groupDay, isRecordable, newestFirst, slotLabel, statusOf } from "./view";
 import type { ProgrammeSession } from "./view";
 
 // Tests for src/sessions/view.ts (new in Phase 6a, no earlier test file). The user's instruction: "build the Sessions
@@ -79,6 +79,15 @@ describe("statusOf", () => {
     expect(statusOf(row({ state: "recording" })).dot).toBe(true);
     expect(statusOf(row({ state: "transcribed" })).tone).toBe("success");
     expect(statusOf(row({ state: "reviewed" })).label).toBe("Reviewed");
+  });
+});
+
+describe("isRecordable", () => {
+  it("is false only where the programme says the item is not transcribed", () => {
+    expect(isRecordable({ transcribe: false })).toBe(false);
+    expect(isRecordable({ transcribe: true })).toBe(true);
+    // An item with no flag is still offered (the programme's default is to record).
+    expect(isRecordable({})).toBe(true);
   });
 });
 

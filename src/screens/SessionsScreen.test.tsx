@@ -48,6 +48,17 @@ const PROGRAMME: ProgrammeSession[] = [
     languages: ["en", "hi"],
     parallel: true,
   },
+  {
+    id: "d1-lunch",
+    day: "Day 1",
+    date: "2027-02-08",
+    start: "13:00",
+    end: "14:00",
+    kind: null,
+    title: "Lunch",
+    venue: "Courtyard",
+    transcribe: false,
+  },
 ];
 
 function row(over: Partial<SessionRow>): SessionRow {
@@ -200,6 +211,19 @@ describe("Sessions: what the folder holds", () => {
     });
     expect(await screen.findByText("Transcribing")).toBeTruthy();
     expect(screen.getAllByText("Not Started").length).toBeGreaterThan(0);
+  });
+
+  // Owner's decision A (29 Nov 2026): an item the programme does not transcribe (Registration, Networking Tea, Lunch,
+  // Poster Session) says "Not recorded" and has no Start button; New Session still covers an unplanned recording.
+  it("shows Not recorded and no Start button for a programme item that is not transcribed", async () => {
+    mount();
+    expect(await screen.findByText("Not recorded")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Start recording: Lunch" })).toBeNull();
+    // The recorded items keep their Start buttons, and New Session is still there.
+    expect(screen.getByRole("button", { name: "Start recording: Hindi Panel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /New Session/ })).toBeTruthy();
+    // Lunch is not "Not Started": nothing is expected of it.
+    expect((await screen.findAllByText("Not Started")).length).toBe(2);
   });
 
   it("lists a parallel item's recordings one per hall", async () => {
