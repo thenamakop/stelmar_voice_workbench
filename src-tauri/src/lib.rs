@@ -161,7 +161,7 @@ pub fn run() -> Result<(), RunError> {
             recording::subscribe_events,
             recording::recorder_snapshot,
             recording::recovery_list,
-            recording::recover_session,
+            syscheck::recover_and_queue,
             engines::list_engines,
             engines::recheck_registry,
             syscheck::get_capability,
@@ -187,4 +187,40 @@ pub fn run() -> Result<(), RunError> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod acl_tests {
+    /// Every command in the handler list must be in the ACL list of `build.rs` and granted by the capability file:
+    /// Tauri refuses any other command at run time, and the mock bridge of the UI tests cannot show that (Phase 6a:
+    /// `list_sessions` and `backup_check` were registered and never granted).
+    #[test]
+    fn every_registered_command_is_in_the_acl_list_and_granted() {
+        let lib = include_str!("lib.rs");
+        let handler = lib
+            .split("generate_handler![")
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_default();
+        let registered: Vec<&str> = handler
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains("::") && l.ends_with(','))
+            .filter_map(|l| l.trim_end_matches(',').rsplit("::").next())
+            .collect();
+        assert!(registered.len() > 25, "{registered:?}");
+        let build = include_str!("../build.rs");
+        let capability = include_str!("../capabilities/default.json");
+        for name in registered {
+            assert!(
+                build.contains(&format!("\"{name}\",")),
+                "{name} is not in COMMANDS in build.rs"
+            );
+            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                capability.contains(&permission),
+                "{name} is not granted in capabilities/default.json"
+            );
+        }
+    }
 }

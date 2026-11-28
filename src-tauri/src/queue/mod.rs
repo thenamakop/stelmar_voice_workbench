@@ -826,28 +826,35 @@ impl Queue {
         let st = self.app.state::<AppState>();
         let root = lock(&st.settings).recordings_root();
         for (dir, languages) in unfinished_sessions(&root) {
-            let Some(profile) = self.profile() else {
+            if !self.resume_one(dir, &languages) {
                 return;
-            };
-            match self.register(dir.clone(), &languages, &profile) {
-                Ok(()) => {
-                    // A session whose recording ended before the restart gets its final cut.
-                    let finished =
-                        dir.join("session.json").is_file() && !self.is_recording_dir(&dir);
-                    if finished {
-                        let mut open = plock(&self.open);
-                        if let Some(s) = open.iter_mut().find(|s| s.dir == dir)
-                            && !s.finished
-                        {
-                            s.finished = true;
-                            s.ended_ms = Some(clock_ms());
-                            self.manager.session_finished(&s.handle, s.job);
-                        }
-                    }
-                }
-                Err(e) => tracing::warn!("queue: {}: {e}", dir.display()),
             }
         }
+    }
+
+    /// Registers one closed session with unfinished jobs and gives it its final cut. False when there is no profile.
+    fn resume_one(&self, dir: PathBuf, languages: &[String]) -> bool {
+        let Some(profile) = self.profile() else {
+            return false;
+        };
+        match self.register(dir.clone(), languages, &profile) {
+            Ok(()) => {
+                // A session whose recording ended before the restart gets its final cut.
+                let finished = dir.join("session.json").is_file() && !self.is_recording_dir(&dir);
+                if finished {
+                    let mut open = plock(&self.open);
+                    if let Some(s) = open.iter_mut().find(|s| s.dir == dir)
+                        && !s.finished
+                    {
+                        s.finished = true;
+                        s.ended_ms = Some(clock_ms());
+                        self.manager.session_finished(&s.handle, s.job);
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("queue: {}: {e}", dir.display()),
+        }
+        true
     }
 
     fn is_recording_dir(&self, dir: &std::path::Path) -> bool {
@@ -862,6 +869,16 @@ impl Queue {
     }
 }
 
+/// Whether a session whose rolling job is Done needs the night pass planned for it: it has no night job yet, or its
+/// night job is held for a later session (`held` is the job's own state, read again when the session is registered).
+fn wants_night(night: Option<JobState>, held: bool) -> bool {
+    match night {
+        None => true,
+        Some(JobState::Paused) => held,
+        Some(_) => false,
+    }
+}
+
 /// A folder with no `session.json` (an old import) counts as closed; one whose `session.json` has no `closed_at`
 /// (or cannot be read) is a recording a crash left open.
 fn is_closed(dir: &Path) -> bool {
@@ -872,33 +889,50 @@ fn is_closed(dir: &Path) -> bool {
         .is_ok_and(|v| v.get("closed_at").is_some_and(|c| !c.is_null()))
 }
 
-/// The sessions under the recordings folder a restart must pick up again: a queued or running job and a rolling job
-/// that names the languages, with the folder's own languages. A session whose recording was never closed is left to
+/// The sessions under the recordings folder a restart must pick up again: a queued, running or paused job and a rolling
+/// job that names the languages, with the folder's own languages. A session whose recording was never closed is left to
 /// the recovery dialog (it is not finished, and its audio may still be resumed).
 fn unfinished_sessions(root: &Path) -> Vec<(PathBuf, Vec<String>)> {
-    let mut out = Vec::new();
-    for dir in wb_queue::layout::session_dirs(root) {
-        if !dir.join("transcript.db").is_file() || !is_closed(&dir) {
-            continue;
-        }
-        let Ok(q) = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)) else {
-            continue;
-        };
-        let jobs = q.jobs().unwrap_or_default();
-        drop(q);
-        let unfinished = jobs
-            .iter()
-            .any(|j| matches!(j.state, JobState::Queued | JobState::Running));
-        let languages = jobs
-            .into_iter()
-            .find(|j| j.kind == JobKind::Rolling)
-            .map(|j| j.languages)
-            .unwrap_or_default();
-        if unfinished && !languages.is_empty() {
-            out.push((dir, languages));
-        }
+    wb_queue::layout::session_dirs(root)
+        .into_iter()
+        .filter_map(|dir| unfinished_session(&dir))
+        .collect()
+}
+
+/// One session folder of [`unfinished_sessions`]: its folder and languages when a restart (or a closed recovery) must
+/// register it.
+fn unfinished_session(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+    if !dir.join("transcript.db").is_file() || !is_closed(dir) {
+        return None;
     }
-    out
+    let q = SessionQueue::open_with_clock(dir, Arc::new(ist_text)).ok()?;
+    let jobs = q.jobs().unwrap_or_default();
+    drop(q);
+    // Paused is work waiting for its turn (a night job held for a later session, or a job the operator paused);
+    // Parked needs the user and is not picked up again here.
+    let unfinished = jobs.iter().any(|j| {
+        matches!(
+            j.state,
+            JobState::Queued | JobState::Running | JobState::Paused
+        )
+    });
+    let languages = jobs
+        .into_iter()
+        .find(|j| j.kind == JobKind::Rolling)
+        .map(|j| j.languages)
+        .unwrap_or_default();
+    (unfinished && !languages.is_empty()).then(|| (dir.to_path_buf(), languages))
+}
+
+/// A session recovery just closed (the operator chose Close): its unfinished jobs go to the queue now, not at the next
+/// restart.
+pub(crate) fn resume_closed_session(app: &AppHandle, dir: &str) {
+    let Some(state) = app.try_state::<QueueState>() else {
+        return;
+    };
+    if let Some((dir, languages)) = unfinished_session(Path::new(dir)) {
+        state.0.resume_one(dir, &languages);
+    }
 }
 
 impl Queue {
@@ -948,11 +982,7 @@ impl Queue {
                         .iter()
                         .find(|j| j.kind == JobKind::Night)
                         .map(|j| j.state);
-                    let wants_night = match night {
-                        None => true,
-                        Some(JobState::Paused) => s.night_cancelled,
-                        Some(_) => false,
-                    };
+                    let wants_night = wants_night(night, s.night_cancelled);
                     // A session decoded with the Hinglish model in the rolling pass has no more accurate night model.
                     // (a session that fell back without the Hinglish model during the recording is redone with it)
                     if !s.night_handled
@@ -1859,7 +1889,7 @@ pub(crate) fn import_now(app: &AppHandle, source: &str) -> Result<String, String
 
 /// `expected_languages` and the script from a session folder's `start-options.json` (a folder from another
 /// machine may lack it: English and Hindi are the defaults).
-fn read_expected_languages(dir: &std::path::Path) -> (Vec<String>, Option<String>) {
+pub(crate) fn read_expected_languages(dir: &std::path::Path) -> (Vec<String>, Option<String>) {
     let text = std::fs::read_to_string(dir.join("start-options.json")).unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let langs: Vec<String> = v["expected_languages"]
@@ -2346,6 +2376,109 @@ mod tests {
             ["2027-02-08/hall-a__talk"]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A closed dated session whose rolling job is Done and whose night job is `held` (the state 5b leaves when a new
+    /// session starts after the night pass was planned) or Paused or Parked.
+    fn session_with_night_job(dir: &Path, rolling: JobState, night: &str) {
+        session_folder(dir, rolling, Some(true));
+        let mut q = SessionQueue::open_with_clock(dir, Arc::new(ist_text)).unwrap();
+        q.create_night_job(
+            "hall-a__talk",
+            serde_json::json!({}),
+            vec!["en".into(), "hi".into()],
+            2,
+        )
+        .unwrap();
+        match night {
+            "held" => assert!(q.hold_night_job(3).unwrap()),
+            "parked" => {
+                assert!(q.hold_night_job(3).unwrap());
+                assert!(q.park_held_night_job("needs the user", 4).unwrap());
+            }
+            _ => {}
+        }
+    }
+
+    /// Phase 6a: manual check 1. After a restart a session whose rolling job is Done and whose night job was held for a
+    /// later session was not registered (only Queued and Running counted), so its hold was lost and its night pass never
+    /// ran again.
+    #[test]
+    fn a_dated_session_with_a_done_rolling_job_and_a_held_night_job_is_resumed_and_still_held() {
+        let root = resume_root("held");
+        let dir = root.join("2027-02-08").join("hall-a__talk");
+        session_with_night_job(&dir, JobState::Done, "held");
+        assert_eq!(
+            names(&unfinished_sessions(&root), &root),
+            ["2027-02-08/hall-a__talk"]
+        );
+        // What `register` reads when it reopens the store: the hold is the job's own state.
+        let q = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)).unwrap();
+        assert!(q.night_job_is_held().unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A held night job is planned again after the last session; one that was cancelled for a new session is wanted.
+    #[test]
+    fn a_held_night_job_is_planned_again_after_a_restart() {
+        let root = resume_root("replanned");
+        let dir = root.join("2027-02-08").join("hall-a__talk");
+        session_with_night_job(&dir, JobState::Done, "held");
+        let held = SessionQueue::open_with_clock(&dir, Arc::new(ist_text))
+            .unwrap()
+            .night_job_is_held()
+            .unwrap();
+        assert!(wants_night(Some(JobState::Paused), held));
+        // A Paused job nobody held (and the other states) is left alone, a session with no night job gets one.
+        assert!(!wants_night(Some(JobState::Paused), false));
+        assert!(!wants_night(Some(JobState::Queued), false));
+        assert!(!wants_night(Some(JobState::Parked), false));
+        assert!(wants_night(None, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_paused_rolling_job_is_resumed() {
+        let root = resume_root("paused");
+        session_folder(
+            &root.join("2027-02-08").join("hall-a__talk"),
+            JobState::Paused,
+            Some(true),
+        );
+        assert_eq!(
+            names(&unfinished_sessions(&root), &root),
+            ["2027-02-08/hall-a__talk"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Parked job needs the user: the Sessions screen shows it from the database, the start-up scan leaves it alone.
+    #[test]
+    fn a_session_with_only_a_parked_job_is_not_resumed() {
+        let root = resume_root("parked");
+        session_with_night_job(
+            &root.join("2027-02-08").join("hall-a__talk"),
+            JobState::Done,
+            "parked",
+        );
+        session_folder(
+            &root.join("2027-02-08").join("hall-b__talk"),
+            JobState::Parked,
+            Some(true),
+        );
+        assert!(unfinished_sessions(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Phase 6a: `recording::recover_session` (the command the recovery dialog called) only reopened the recorder, so a
+    /// crash-resumed recording never reached the queue and was not transcribed until the next restart. The command in
+    /// the handler list must be the one that tells the queue. (A wiring guard: the registration itself needs a running
+    /// app and is the manual check 4/5 of `manual-checks-phase5.md`.)
+    #[test]
+    fn the_recovery_dialog_command_is_the_one_that_tells_the_queue() {
+        let lib = include_str!("../lib.rs");
+        assert!(lib.contains("syscheck::recover_and_queue,"));
+        assert!(!lib.contains("recording::recover_session,"));
     }
 
     /// A crash left this recording open: the recovery dialog owns it. Resuming it here would give it its final cut

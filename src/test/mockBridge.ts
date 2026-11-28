@@ -559,7 +559,7 @@ export function bridge(opts: MockOptions = {}) {
         const req = (args as { request: { title: string; hall?: string | null } }).request;
         return { ...SESSION, title: req.title, hall: req.hall ?? null, scheduled: null };
       }
-      case "recover_session":
+      case "recover_and_queue":
         recording = (args as { action: string }).action === "resume";
         return recording ? { ...SESSION, resumed: true } : null;
       case "pause":

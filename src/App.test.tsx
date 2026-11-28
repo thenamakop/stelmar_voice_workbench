@@ -168,7 +168,7 @@ describe("recording", () => {
     expect(within(dialog).getByText("Resume This Session?")).toBeTruthy();
     expect(within(dialog).getByText(/1 part header repaired/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Resume Recording" }));
-    await waitFor(() => expect(calls).toContain("recover_session"));
+    await waitFor(() => expect(calls).toContain("recover_and_queue"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 

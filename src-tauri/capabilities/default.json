@@ -17,7 +17,7 @@
     "allow-subscribe-events",
     "allow-recorder-snapshot",
     "allow-recovery-list",
-    "allow-recover-session",
+    "allow-recover-and-queue",
     "allow-list-engines",
     "allow-recheck-registry",
     "allow-get-capability",
@@ -32,6 +32,8 @@
     "allow-queue-change-model",
     "allow-set-language-lock",
     "allow-import-session",
-    "allow-session-transcript"
+    "allow-session-transcript",
+    "allow-backup-check",
+    "allow-list-sessions"
   ]
 }

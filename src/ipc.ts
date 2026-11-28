@@ -195,7 +195,7 @@ export const stopSession = () => invoke<SessionStopped>("stop_session");
 export const recorderSnapshot = () => invoke<Snapshot>("recorder_snapshot");
 export const recoveryList = () => invoke<RecoveryList>("recovery_list");
 export const recoverSession = (dir: string, action: "resume" | "close") =>
-  invoke<SessionInfo | null>("recover_session", { dir, action });
+  invoke<SessionInfo | null>("recover_and_queue", { dir, action });
 
 /** Subscribes to recorder, mirror and display events for the life of the page. */
 export function subscribeEvents(onEvent: (event: AppEvent) => void): Promise<void> {
