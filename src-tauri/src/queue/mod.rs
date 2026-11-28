@@ -1018,6 +1018,7 @@ impl Queue {
         let mut last_end = 0u64;
         let mut candidates: Vec<usize> = Vec::new();
         let mut not_needed: Vec<usize> = Vec::new();
+        let mut redo_marks: Vec<usize> = Vec::new();
         for (i, s) in open.iter().enumerate() {
             let Some(end) = s.ended_ms else {
                 rolling_pending = true;
@@ -1038,14 +1039,28 @@ impl Queue {
                         .iter()
                         .find(|j| j.kind == JobKind::Night)
                         .map(|j| j.state);
+                    // What the rolling pass really decoded with, not what the profile says now: a session recorded
+                    // under an older profile (or with Change Model) that the profile would now decode with the
+                    // Hinglish model is redone at night like one that fell back, never closed.
+                    let rolled_with_hinglish = jobs
+                        .iter()
+                        .find(|j| j.kind == JobKind::Rolling)
+                        .is_some_and(|j| profile.rolling_used_hinglish(&j.models_by_lang));
+                    let uses_hinglish = profile.uses_hinglish(&s.languages);
+                    let redo = s.fell_back || (uses_hinglish && !rolled_with_hinglish);
                     match night_need(
                         night,
                         s.night_cancelled,
                         s.night_handled,
-                        profile.uses_hinglish(&s.languages),
-                        s.fell_back,
+                        uses_hinglish,
+                        redo,
                     ) {
-                        NightNeed::Plan => candidates.push(i),
+                        NightNeed::Plan => {
+                            if redo && !s.fell_back {
+                                redo_marks.push(i);
+                            }
+                            candidates.push(i);
+                        }
                         NightNeed::NotNeeded => not_needed.push(i),
                         NightNeed::Nothing => {}
                     }
@@ -1053,6 +1068,9 @@ impl Queue {
                 Some(JobState::Parked) | None => {}
                 Some(_) => rolling_pending = true,
             }
+        }
+        for i in redo_marks {
+            open[i].fell_back = true;
         }
         // A held night job nothing will plan again is closed now, not when the pass would start.
         for i in not_needed {

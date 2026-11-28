@@ -493,5 +493,11 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert!(log.iter().all(|l| l.at_ms == at_ms));
         assert!(log[1].text.starts_with("night job of S1"));
+        // The line reaches `tracing` (the app's one global subscriber writes `app.log`): a wiring guard, because a test
+        // that captures the event needs a process of its own (see above).
+        assert!(
+            include_str!("core.rs").contains("tracing::info!(\"{}\", app_log_line(at_ms, &text));"),
+            "push_log must write app_log_line to tracing"
+        );
     }
 }

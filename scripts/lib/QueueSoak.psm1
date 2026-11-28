@@ -269,7 +269,7 @@ function Get-WbQueueSoakLogInfo {
     if ($null -eq $l) { continue }
     # Only the lines of a finished unit: the pause finder's lines carry another engine's peak and limit (104 MiB, 1128 MiB).
     $p = [regex]::Match($l, 'unit \d+ of post-\d+ done in .*engine peak (\d+) MiB against limit (\d+) MiB')
-    if ($p.Success -and $l -match [regex]::Escape($Slug)) { $peaks += [int]$p.Groups[1].Value; $limits += [int]$p.Groups[2].Value }
+    if ($p.Success -and $l -match ('(?:^|\t)(?:\d{4}-\d{2}-\d{2}/)?' + [regex]::Escape($Slug) + ': unit')) { $peaks += [int]$p.Groups[1].Value; $limits += [int]$p.Groups[2].Value }
     $e = [regex]::Match($l, ('^(\d{1,2}:\d{2})\s+(?:\d{4}-\d{2}-\d{2}/)?' + [regex]::Escape($Slug) + ': stopped\. All transcripts ready by (\d{1,2}:\d{2}) IST'))
     if ($e.Success -and $null -eq $estimateClock) { $estimateClock = [pscustomobject]@{ At = $e.Groups[1].Value; ReadyBy = $e.Groups[2].Value } }
     $c = [regex]::Match($l, ('^(\d{1,2}:\d{2})\s+(?:\d{4}-\d{2}-\d{2}/)?' + [regex]::Escape($Slug) + ': post-1 transcript complete'))

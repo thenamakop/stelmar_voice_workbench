@@ -211,6 +211,7 @@ try {
   Check 'the stop line of a session named by day and folder is read' ((ConvertFrom-WbQueueStopLine -Line $kl[0] -Slug $slug).ReadyByClock -eq '10:13')
   $kli = Get-WbQueueSoakLogInfo -Lines $kl -Slug $slug
   Check 'the log information of a session named by day and folder carries its estimate error and peak' ($kli.EstimateErrorMinutes -eq 7 -and $kli.EnginePeakMiB -eq 1535)
+  Check 'the engine peak of an imported copy is not counted for session 1' ($null -eq (Get-WbQueueSoakLogInfo -Lines @($kl[2]) -Slug $slug).EnginePeakMiB)
   $none = Get-WbQueueSoakLogInfo -Lines @() -Slug $slug
   Check 'an empty log gives no estimate and no peak, without an error' ($null -eq $none.EstimateErrorMinutes -and $null -eq $none.EnginePeakMiB)
 

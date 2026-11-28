@@ -270,6 +270,14 @@ impl ProfileView {
         self.hinglish.is_some() && Self::hinglish_session(languages)
     }
 
+    /// Whether a rolling job's `models_by_lang` names this profile's Hinglish model: the job was decoded with it, whatever
+    /// the profile says now (a new system check, or a Change Model, can have moved the profile since).
+    pub fn rolling_used_hinglish(&self, models_by_lang: &serde_json::Value) -> bool {
+        self.hinglish
+            .as_deref()
+            .is_some_and(|id| models_name(models_by_lang, id))
+    }
+
     /// `models_by_lang` ids of the rolling pass for the session's languages: each language's own pick, and `*`
     /// (any other language) from the first language that has one. Empty when no language has a pick.
     pub fn rolling_models(&self, languages: &[String]) -> BTreeMap<String, String> {
@@ -708,10 +716,37 @@ impl ProfileView {
     }
 }
 
+/// Whether any language of a job's `models_by_lang` (an object of language to model id) uses the model `id`.
+fn models_name(models_by_lang: &serde_json::Value, id: &str) -> bool {
+    models_by_lang
+        .as_object()
+        .is_some_and(|m| m.values().any(|v| v.as_str() == Some(id)))
+}
+
 #[cfg(test)]
 mod tests {
+
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+
+    #[test]
+    fn a_rolling_job_names_the_hinglish_model_only_when_a_language_uses_it() {
+        let hinglish = "hinglish-q8_0";
+        // English by the detector and Hindi by the Hinglish model, or the model for both.
+        assert!(models_name(
+            &serde_json::json!({"en": "detector-q5_0", "hi": hinglish, "*": hinglish}),
+            hinglish
+        ));
+        assert!(models_name(&serde_json::json!({"hi": hinglish}), hinglish));
+        // A job decoded by the ranked picks (an older profile, or a Change Model) does not.
+        assert!(!models_name(
+            &serde_json::json!({"en": "turbo-q5_0", "hi": "turbo-q5_0"}),
+            hinglish
+        ));
+        assert!(!models_name(&serde_json::json!({}), hinglish));
+        assert!(!models_name(&serde_json::Value::Null, hinglish));
+    }
+
     use wb_capability::OverrideRecord;
 
     fn tier_g() -> Capability {
