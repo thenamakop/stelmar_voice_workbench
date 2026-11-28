@@ -601,3 +601,38 @@ export interface SessionRow {
 }
 
 export const listSessions = () => invoke<SessionRow[]>("list_sessions");
+
+// ---- Backup check (Phase 6a) ------------------------------------------------------------------------
+// Shape follows src-tauri/src/backup.rs (BackupCheck).
+
+export type BackupStateName = "not_set" | "drive_missing" | "checked" | "stopped";
+
+export interface BackupDifference {
+  file: string;
+  kind: "missing_in_backup" | "differs" | "extra_in_backup";
+  primary_sha256: string | null;
+  backup_sha256: string | null;
+}
+
+export interface BackupSessionCheck {
+  name: string;
+  files_checked: number;
+  /** Why the session was left out ("recording now"). */
+  skipped: string | null;
+  differences: BackupDifference[];
+}
+
+export interface BackupCheck {
+  primary_root: string;
+  backup_root: string | null;
+  state: BackupStateName;
+  /** "stopped: a recording started" when a recording ended the check early. */
+  stopped: string | null;
+  checked_at: string;
+  sessions: BackupSessionCheck[];
+  all_match: boolean;
+  files_checked: number;
+  bytes_hashed: number;
+}
+
+export const backupCheck = () => invoke<BackupCheck>("backup_check");

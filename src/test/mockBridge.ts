@@ -16,6 +16,7 @@ import type {
   SavedCheck,
   SessionInfo,
   Settings,
+  BackupCheck,
   SessionRow,
   Snapshot,
 } from "../ipc";
@@ -25,6 +26,18 @@ import { planFor, profile, safeDefaults } from "./profiles";
 export type MockQueue = "none" | "busy" | "paused" | "unavailable";
 
 export type MockState = "idle" | "recording" | "input_lost" | "recovery";
+
+export const BACKUP_MATCH: BackupCheck = {
+  primary_root: "D:/STELMAR/Recordings",
+  backup_root: "E:/STELMAR-Backup",
+  state: "checked",
+  stopped: null,
+  checked_at: "2027-02-08T20:00:00+05:30",
+  sessions: [{ name: "2027-02-08/hall-a__talk", files_checked: 3, skipped: null, differences: [] }],
+  all_match: true,
+  files_checked: 3,
+  bytes_hashed: 3_000_000,
+};
 
 export interface MockOptions {
   /** capability.json exists (or the lookup fails with this error). */
@@ -44,6 +57,8 @@ export interface MockOptions {
   queue?: MockQueue;
   /** What `list_sessions` answers: the recordings in the folder, or an error. Default: an empty folder. */
   sessions?: SessionRow[] | Error;
+  /** What `backup_check` answers; default: a complete match. */
+  backup?: BackupCheck | Error;
   /** Commands seen, in order (for assertions). */
   calls?: string[];
 }
@@ -410,6 +425,9 @@ export function bridge(opts: MockOptions = {}) {
         }
         return null;
       }
+      case "backup_check":
+        if (opts.backup instanceof Error) throw opts.backup;
+        return opts.backup ?? BACKUP_MATCH;
       case "list_sessions":
         if (opts.sessions instanceof Error) throw opts.sessions;
         return opts.sessions ?? [];

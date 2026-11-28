@@ -14,6 +14,7 @@ mod machine;
 mod queue;
 // `start_session` here is replaced by `syscheck::start_recording` (the command layer that cancels a running
 // system check first); this file stays byte-identical to the Phase 1 gate build, so its old command is unused.
+mod backup;
 #[allow(dead_code)]
 mod recording;
 mod sessions;
@@ -176,6 +177,7 @@ pub fn run() -> Result<(), RunError> {
             queue::set_language_lock,
             queue::import_session,
             queue::session_transcript,
+            backup::backup_check,
             sessions::list_sessions,
         ])
         .build(tauri::generate_context!())?;

@@ -231,7 +231,7 @@ pub fn list(
 /// Whether another process holds the session's lock. Unlike `wb_recorder::session::is_live` this opens the lock file
 /// shared and never creates it, so the probe cannot make a Resume or a repair (which take the lock exclusively) fail for
 /// more than the instant the handle is open, and cannot bring back a lock file a clean close just removed.
-fn lock_is_held(dir: &Path) -> bool {
+pub(crate) fn lock_is_held(dir: &Path) -> bool {
     let path = dir.join(wb_recorder::session::LOCK_FILE);
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
