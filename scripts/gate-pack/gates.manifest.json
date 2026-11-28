@@ -247,6 +247,17 @@
       "ledger": []
     },
     {
+      "id": "detector-cost",
+      "title": "What the language detector costs on the processor: small q5_0 (in front of Hinglish q8_0) and large-v3-turbo q5_0, detector alone",
+      "priority": "P2", "order": 55, "script": "gates/detector-cost.ps1", "group": "any",
+      "needs": { "ac": true }, "interactive": false,
+      "est_minutes": { "low": 16, "mid": 10 },
+      "quick": { "minutes": 8, "note": "each detector once; full mode runs each twice" },
+      "threshold": "information only, no bar: wb-engine detect on bench-codeswitch.wav on the processor (avx2, the app's batch thread count), elapsed seconds, real-time factor, chunks detected and peak working set for each detector",
+      "depends_on": [ "engines-info" ],
+      "ledger": []
+    },
+    {
       "id": "batch-scripts",
       "title": "Three FLEURS clips per language through medium: right script, no broken text",
       "priority": "P2", "order": 60, "script": "gates/batch-scripts.ps1", "group": "long",

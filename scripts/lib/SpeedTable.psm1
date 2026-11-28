@@ -31,8 +31,16 @@ function Get-SpeedModels {
     [pscustomobject]@{ Id = 'medium'; File = 'ggml-medium.bin'; Name = 'medium' },
     [pscustomobject]@{ Id = 'large-v3-turbo-q5_0'; File = 'ggml-large-v3-turbo-q5_0.bin'; Name = 'large-v3-turbo q5_0' },
     [pscustomobject]@{ Id = 'large-v3-q5_0'; File = 'ggml-large-v3-q5_0.bin'; Name = 'large-v3 q5_0' },
-    [pscustomobject]@{ Id = 'hinglish-q8_0'; File = 'converted\ggml-hinglish-q8_0.bin'; Name = 'hinglish q8_0 (code-switched, large-v3 sized)' }
+    [pscustomobject]@{ Id = 'hinglish-q8_0'; File = 'converted\ggml-hinglish-q8_0.bin'; Name = 'hinglish q8_0 (code-switched, large-v3 sized)' },
+    [pscustomobject]@{ Id = 'small-q5_0'; File = 'converted\ggml-small-q5_0.bin'; Name = 'small q5_0 (language detector in front of hinglish q8_0)' }
   )
+}
+
+# The code-switched clip (bench-codeswitch.wav) is decoded by every Hinglish file and by the small detector that runs in front of it
+# (request of 26 Nov 2026: the same cells for both). Pure.
+function Test-SpeedCodeSwitchModel {
+  param([Parameter(Mandatory = $true)] $Model)
+  ([string]$Model.Id -like 'hinglish-*') -or ([string]$Model.Id -eq 'small-q5_0')
 }
 
 # Pure. The list of cells for one part. -Devices are the Vulkan adapters from `wb-engine-vulkan info`
@@ -70,7 +78,7 @@ function Get-SpeedPlan {
       $row = ('vulkan on {0} (device {1}, driver {2}), 2 CPU threads' -f $g.Description, $g.Index, $(if ($g.Driver) { $g.Driver } else { 'unknown' }))
       foreach ($m in $models) {
         foreach ($l in $langs) { & $add $row 'vulkan' @{ kind = 'gpu'; index = [int]$g.Index } 2 'rolling' $m $l ('bench-{0}.wav' -f $l) }
-        if ($m.Id -eq 'hinglish-q8_0' -and -not $Quick) { & $add $row 'vulkan' @{ kind = 'gpu'; index = [int]$g.Index } 2 'rolling' $m 'hi' 'bench-codeswitch.wav' }
+        if ((Test-SpeedCodeSwitchModel $m) -and -not $Quick) { & $add $row 'vulkan' @{ kind = 'gpu'; index = [int]$g.Index } 2 'rolling' $m 'hi' 'bench-codeswitch.wav' }
       }
     }
   } else {
@@ -86,7 +94,7 @@ function Get-SpeedPlan {
         $row = ('CPU {0}, {1} threads' -f $v, $th)
         foreach ($m in $models) {
           foreach ($l in $langs) { & $add $row $v @{ kind = 'cpu' } $th 'rolling' $m $l ('bench-{0}.wav' -f $l) }
-          if ($m.Id -eq 'hinglish-q8_0' -and -not $Quick) { & $add $row $v @{ kind = 'cpu' } $th 'rolling' $m 'hi' 'bench-codeswitch.wav' }
+          if ((Test-SpeedCodeSwitchModel $m) -and -not $Quick) { & $add $row $v @{ kind = 'cpu' } $th 'rolling' $m 'hi' 'bench-codeswitch.wav' }
         }
       }
     }
@@ -330,4 +338,4 @@ function Invoke-SpeedTableGate {
   New-PackResult -Id $id -Status 'INFO' -Headline $head -Measured ([ordered]@{ cells_planned = $plan.Count; cells_ok = $ok; slowest_rtf = $worst; adapters = @($devices | ForEach-Object { [ordered]@{ description = $_.Description; kind = $_.Kind; driver = $_.Driver } }) }) -Threshold 'information: RTF, load time, memory and adapter driver per cell; no verdict' -Evidence @($evidence, $resFile) -Notes $notes -Quick $quick
 }
 
-Export-ModuleMember -Function Get-SpeedModels, Get-SpeedPlan, Get-SpeedReportLines, Invoke-SpeedEngine, Read-SpeedEvents, Get-SpeedDevices, Format-SpeedNum, Invoke-SpeedTableGate
+Export-ModuleMember -Function Get-SpeedModels, Test-SpeedCodeSwitchModel, Get-SpeedPlan, Get-SpeedReportLines, Invoke-SpeedEngine, Read-SpeedEvents, Get-SpeedDevices, Format-SpeedNum, Invoke-SpeedTableGate

@@ -12,7 +12,7 @@ You do not need to understand the checks. You need to follow the screen.
 
 What to bring for each laptop
 -----------------------------
- 1. This folder on the USB drive (about 5 GB).
+ 1. This folder on the USB drive (about 6 GB; a drive of 8 GB or more, formatted exFAT or NTFS).
  2. The laptop's charger. The laptop must stay on mains power the whole time.
  3. The USB audio interface, with one short audio cable from an OUTPUT socket of the interface to an
     INPUT socket of the same interface (the "loop-back" cable). Plug the interface into the laptop.
