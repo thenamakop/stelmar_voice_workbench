@@ -271,7 +271,7 @@ struct OpenSession {
     submitted: BTreeSet<u32>,
     /// Stop was seen and the final cut was asked for.
     finished: bool,
-    /// The parts list could not be read (said once).
+    /// The parts list could not be read at the last try.
     parts_unreadable: bool,
     /// When Stop was seen (the scheduler's clock): the night pass starts 30 minutes after the last one.
     ended_ms: Option<u64>,
@@ -584,12 +584,13 @@ impl Queue {
         let mut open = plock(&self.open);
         let mut just_stopped: Vec<String> = Vec::new();
         for s in open.iter_mut() {
-            let handed = hand_over(s, |s, p| self.submit_part(s, p));
             let is_stopped = session_has_stopped(stopped_dir, recording_dir, &s.dir);
-            if is_stopped && handed && !s.finished {
-                s.finished = true;
-                s.ended_ms = Some(clock_ms());
-                self.manager.session_finished(&s.handle, s.job);
+            if close_out(
+                s,
+                is_stopped.then(clock_ms),
+                |s, p| self.submit_part(s, p),
+                |s| self.manager.session_finished(&s.handle, s.job),
+            ) {
                 just_stopped.push(s.name.clone());
             }
         }
@@ -843,7 +844,7 @@ impl Queue {
                         // not when the app was opened again; imports have no `closed_at` and count from now.
                         close_out(
                             s,
-                            closed_at_ms(&dir).unwrap_or_else(clock_ms),
+                            Some(closed_at_ms(&dir).unwrap_or_else(clock_ms)),
                             |s, p| self.submit_part(s, p),
                             |s| self.manager.session_finished(&s.handle, s.job),
                         );
@@ -871,7 +872,10 @@ impl Queue {
 /// the final cut must then wait, or each later part would end a unit where it ends, pause or not.
 fn hand_over(s: &mut OpenSession, mut part: impl FnMut(&OpenSession, &PartRecord)) -> bool {
     let index = match wb_recorder::parts::load(&s.dir) {
-        Ok(index) => index,
+        Ok(index) => {
+            s.parts_unreadable = false;
+            index
+        }
         Err(e) => {
             if !std::mem::replace(&mut s.parts_unreadable, true) {
                 tracing::warn!(
@@ -890,20 +894,23 @@ fn hand_over(s: &mut OpenSession, mut part: impl FnMut(&OpenSession, &PartRecord
     true
 }
 
-/// A session whose recording ended before it was registered (a restart, or Close in the recovery dialog): its final
-/// cut, once.
+/// Hands over the closed parts and, once the session has ended, asks for the final cut; true the one time it asks.
+/// `stopped` is when it ended, if this call knows. The end is kept while the parts list cannot be read, so that a later
+/// tick finishes the job.
 fn close_out(
     s: &mut OpenSession,
-    ended_ms: u64,
+    stopped: Option<u64>,
     part: impl FnMut(&OpenSession, &PartRecord),
     finish: impl FnOnce(&OpenSession),
-) {
+) -> bool {
+    s.ended_ms = s.ended_ms.or(stopped);
     // The planner serves requests in order: every closed part goes in before the final cut.
-    if !s.finished && hand_over(s, part) {
-        s.finished = true;
-        s.ended_ms = Some(ended_ms);
-        finish(s);
+    if !hand_over(s, part) || s.finished || s.ended_ms.is_none() {
+        return false;
     }
+    s.finished = true;
+    finish(s);
+    true
 }
 
 /// Whether a session whose rolling job is Done needs the night pass planned for it: it has no night job yet, or its
@@ -1095,6 +1102,10 @@ impl Queue {
                 continue;
             };
             last_end = last_end.max(end);
+            // Its final cut waits on a list that cannot be read: the other sessions' night pass does not wait with it.
+            if s.parts_unreadable {
+                continue;
+            }
             let q = plock(&s.handle.queue);
             let jobs = q.jobs().unwrap_or_default();
             match jobs
@@ -2949,18 +2960,21 @@ mod tests {
     }
 
     /// Audit of 13 Dec 2026: with the final cut asked for and no part handed over, later parts would each end a unit
-    /// mid-speech. The cut waits until the list can be read.
+    /// mid-speech, so the cut waits until the list can be read. A restart calls this once; the monitor's ticks, which
+    /// see no stop, must finish the job, and the session's end must be known meanwhile or the night pass waits on it.
     #[test]
-    fn a_session_whose_parts_list_cannot_be_read_gets_no_final_cut() {
+    fn a_session_whose_parts_list_cannot_be_read_gets_its_final_cut_on_a_later_tick() {
         let root = resume_root("close-out-unreadable");
         let mut s = open_session(&root, "a");
         std::fs::write(s.dir.join("parts.json"), "not json").unwrap();
         let mut finished = 0;
-        close_out(&mut s, 5, |_, _| {}, |_| finished += 1);
-        assert_eq!((finished, s.finished), (0, false));
+        assert!(!close_out(&mut s, Some(5), |_, _| {}, |_| finished += 1));
+        assert_eq!((finished, s.finished, s.ended_ms), (0, false, Some(5)));
+        assert!(s.parts_unreadable);
         std::fs::write(s.dir.join("parts.json"), r#"{"version":1,"parts":[]}"#).unwrap();
-        close_out(&mut s, 5, |_, _| {}, |_| finished += 1);
-        assert_eq!((finished, s.finished), (1, true));
+        assert!(close_out(&mut s, None, |_, _| {}, |_| finished += 1));
+        assert_eq!((finished, s.finished, s.ended_ms), (1, true, Some(5)));
+        assert!(!s.parts_unreadable);
         drop(s);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2981,7 +2995,7 @@ mod tests {
         for _ in 0..2 {
             close_out(
                 &mut s,
-                5,
+                Some(5),
                 |_, p| seen.borrow_mut().push(format!("part {}", p.part)),
                 |_| seen.borrow_mut().push("final cut".to_owned()),
             );
