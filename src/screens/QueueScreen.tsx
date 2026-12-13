@@ -46,16 +46,20 @@ function JobCard({
   queue,
   onChange,
   speed,
+  held = false,
 }: {
   job: QueueJob;
   queue: QueueState;
   onChange: (job: QueueJob) => void;
   speed: number;
+  /** Pause All is on. */
+  held?: boolean;
 }) {
-  const [tone, label] = STATE_BADGE[job.state];
   const fraction = jobProgress(job);
   const left = minutesLeft(job, speed);
   const waiting = job.state === "queued" || job.state === "running";
+  // Under Pause All nothing runs, whatever the job's own state says.
+  const [tone, label] = STATE_BADGE[held && waiting ? "paused" : job.state];
   return (
     <Card
       padding={px(16, 20)}
@@ -75,7 +79,7 @@ function JobCard({
           {sessionLabel(job.session)}
         </div>
         <Badge>{KIND_LABEL[job.kind]}</Badge>
-        <Badge tone={tone} dot={job.state === "running"}>
+        <Badge tone={tone} dot={job.state === "running" && !held}>
           {label}
         </Badge>
         {job.state !== "done" && (
@@ -454,7 +458,14 @@ export function QueueScreen({ queue, capability }: QueueScreenProps) {
           </Card>
         )}
         {open.map((j) => (
-          <JobCard key={jobKey(j)} job={j} queue={queue} onChange={setChanging} speed={speedOf(j)} />
+          <JobCard
+            key={jobKey(j)}
+            job={j}
+            queue={queue}
+            onChange={setChanging}
+            speed={speedOf(j)}
+            held={operatorPaused}
+          />
         ))}
         {done.length > 0 && (
           <>

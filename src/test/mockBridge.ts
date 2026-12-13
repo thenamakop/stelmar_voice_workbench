@@ -361,9 +361,8 @@ export function queueSnapshot(kind: MockQueue): QueueSnapshot {
   if (kind === "none") return { jobs: [], scheduler, ready_text: "Nothing is waiting to be transcribed" };
   if (kind === "paused")
     return {
-      jobs: QUEUE_JOBS.map((j) =>
-        j.state === "running" ? { ...j, state: "paused" as const, units_running: 0 } : j,
-      ),
+      // Pause All holds the scheduler and leaves each job's own state alone.
+      jobs: QUEUE_JOBS.map((j) => ({ ...j, units_running: 0 })),
       scheduler: { ...scheduler, paused: "the operator paused the queue", operator_paused: true },
       ready_text: "All transcripts ready by 19:40 IST",
     };

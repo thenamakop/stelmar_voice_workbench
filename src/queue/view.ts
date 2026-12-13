@@ -86,7 +86,8 @@ export function statusText(snapshot: QueueSnapshot | null): string {
   if (!snapshot) return "Queue: no jobs";
   const open = openJobs(snapshot);
   if (open.length === 0) return "Queue: no jobs";
-  const running = open.filter((j) => j.state === "running").length;
+  // Pause All holds every job whatever its own state says.
+  const running = snapshot.scheduler.operator_paused ? 0 : open.filter((j) => j.state === "running").length;
   const parked = open.filter((j) => j.state === "parked").length;
   const bits = [`${open.length} job${open.length === 1 ? "" : "s"}`];
   if (running > 0) bits.push(`${running} running`);

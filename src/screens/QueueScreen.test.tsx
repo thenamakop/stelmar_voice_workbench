@@ -19,7 +19,8 @@ async function openQueueWith(snapshot: QueueSnapshot) {
   const ipc = bridge({ profile: true, capability: "tier-c-low" });
   mockIPC((cmd, args) => {
     sent.push([cmd, args]);
-    return cmd === "queue_snapshot" ? snapshot : ipc(cmd, args);
+    // A new object each time, as over the wire.
+    return cmd === "queue_snapshot" ? { ...snapshot } : ipc(cmd, args);
   });
   render(<App />);
   await screen.findByRole("heading", { name: "Sessions" });
@@ -38,6 +39,23 @@ function snapshotOf(jobs: QueueJob[], scheduler: Partial<QueueSnapshot["schedule
 }
 
 describe("Queue screen", () => {
+  it("shows no job as running under Pause All, and brings them back with Resume All", async () => {
+    // As the app reports it: Pause All holds the scheduler and leaves each job's own state alone.
+    const snapshot = snapshotOf(
+      [jobOf("2026-12-13/first-talk"), jobOf("2026-12-13/second-talk", { state: "queued" })],
+      { paused: "paused by the operator", operator_paused: true },
+    );
+    await openQueueWith(snapshot);
+    const first = await screen.findByRole("group", { name: "Job First Talk" });
+    const second = screen.getByRole("group", { name: "Job Second Talk" });
+    for (const card of [first, second]) expect(within(card).getByText("Paused")).toBeTruthy();
+    expect(within(first).queryByText("Running")).toBeNull();
+    snapshot.scheduler = { ...snapshot.scheduler, paused: null, operator_paused: false };
+    fireEvent.click(screen.getByRole("button", { name: /Resume All/ }));
+    await waitFor(() => expect(within(first).getByText("Running")).toBeTruthy());
+    expect(within(second).getByText("Waiting")).toBeTruthy();
+  });
+
   it("names the session with the job number on every per-job command", async () => {
     const sent = await openQueueWith(
       snapshotOf([jobOf("2026-12-13/first-talk"), jobOf("2026-12-13/second-talk")]),
