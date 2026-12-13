@@ -153,6 +153,12 @@ function JobCard({
           {job.state !== "done" && job.cursor_ms > 0 ? ` · done to ${clock(job.cursor_ms)}` : ""}
         </span>
       </div>
+      {/* A state change clears a job's note, so paused with no note is the operator's own pause. */}
+      {job.state === "paused" && !job.error && (
+        <Note style={{ marginTop: 8 }}>
+          Paused by the operator. It stays paused until you resume it, also after a restart.
+        </Note>
+      )}
       {job.error && (
         <div
           role="alert"

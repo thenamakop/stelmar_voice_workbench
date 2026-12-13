@@ -56,6 +56,23 @@ describe("Queue screen", () => {
     expect(within(second).getByText("Waiting")).toBeTruthy();
   });
 
+  it("says that a job the operator paused stays paused until resumed", async () => {
+    const held = "held: another session started after the night pass was planned";
+    await openQueueWith(
+      snapshotOf([
+        // As stored after a restart too: the pause is the job's own state, with no note.
+        jobOf("2026-12-13/first-talk", { state: "paused", error: null }),
+        jobOf("2026-12-13/second-talk", { state: "paused", error: held }),
+      ]),
+    );
+    const line = /stays paused until you resume it, also after a restart/;
+    const first = await screen.findByRole("group", { name: "Job First Talk" });
+    expect(within(first).getByText(line)).toBeTruthy();
+    const second = screen.getByRole("group", { name: "Job Second Talk" });
+    expect(within(second).queryByText(line)).toBeNull();
+    expect(within(second).getByText(held)).toBeTruthy();
+  });
+
   it("names the session with the job number on every per-job command", async () => {
     const sent = await openQueueWith(
       snapshotOf([jobOf("2026-12-13/first-talk"), jobOf("2026-12-13/second-talk")]),
