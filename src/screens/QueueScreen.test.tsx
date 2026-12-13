@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { App } from "../App";
-import { bridge } from "../test/mockBridge";
+import { bridge, queueSnapshot } from "../test/mockBridge";
 import type { MockOptions } from "../test/mockBridge";
+import type { QueueJob, QueueSnapshot } from "../ipc";
 
 async function openQueue(opts: MockOptions) {
   mockIPC(bridge({ profile: true, capability: "tier-c-low", ...opts }));
@@ -12,7 +13,46 @@ async function openQueue(opts: MockOptions) {
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
 }
 
+/** The mock bridge with its own queue snapshot; every command is kept with its arguments. */
+async function openQueueWith(snapshot: QueueSnapshot) {
+  const sent: [string, unknown][] = [];
+  const ipc = bridge({ profile: true, capability: "tier-c-low" });
+  mockIPC((cmd, args) => {
+    sent.push([cmd, args]);
+    return cmd === "queue_snapshot" ? snapshot : ipc(cmd, args);
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Sessions" });
+  fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+  return sent;
+}
+
+/** The busy day's first job, as another session holding the same job number would report it. */
+function jobOf(session: string, over: Partial<QueueJob> = {}): QueueJob {
+  return { ...(queueSnapshot("busy").jobs[0] as QueueJob), id: 1, session, state: "running", ...over };
+}
+
+function snapshotOf(jobs: QueueJob[], scheduler: Partial<QueueSnapshot["scheduler"]> = {}): QueueSnapshot {
+  const base = queueSnapshot("busy");
+  return { ...base, jobs, scheduler: { ...base.scheduler, ...scheduler } };
+}
+
 describe("Queue screen", () => {
+  it("names the session with the job number on every per-job command", async () => {
+    const sent = await openQueueWith(
+      snapshotOf([jobOf("2026-12-13/first-talk"), jobOf("2026-12-13/second-talk")]),
+    );
+    const card = await screen.findByRole("group", { name: "Job Second Talk" });
+    fireEvent.click(within(card).getByRole("button", { name: /Pause/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /Move Up/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /Change Model/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+    const second = { session: "2026-12-13/second-talk", id: 1 };
+    await waitFor(() => expect(sent.map(([c]) => c)).toContain("queue_change_model"));
+    for (const cmd of ["queue_pause", "queue_move_up", "queue_change_model"])
+      expect(sent.find(([c]) => c === cmd)?.[1]).toMatchObject({ job: second });
+  });
+
   it("says when nothing is queued", async () => {
     await openQueue({ queue: "none" });
     expect(await screen.findByText("No jobs")).toBeTruthy();

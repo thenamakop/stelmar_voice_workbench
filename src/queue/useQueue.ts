@@ -12,7 +12,7 @@ import {
   sessionTranscript,
   setLanguageLock,
 } from "../ipc";
-import type { AppEvent, QueueSegment, QueueSnapshot } from "../ipc";
+import type { AppEvent, JobRef, QueueSegment, QueueSnapshot } from "../ipc";
 import type { Notify } from "../recording/useRecorder";
 import { mergeSegments } from "./view";
 
@@ -28,10 +28,10 @@ export interface QueueState {
   segmentsFor: (session: string | null) => QueueSegment[];
   /** Starts loading a session's committed rows (those from before this page was opened). */
   watch: (session: string | null) => void;
-  pause: (job: number | null) => Promise<void>;
-  resume: (job: number | null) => Promise<void>;
-  moveUp: (job: number) => Promise<void>;
-  changeModel: (job: number, modelsByLang: Record<string, string>) => Promise<boolean>;
+  pause: (job: JobRef | null) => Promise<void>;
+  resume: (job: JobRef | null) => Promise<void>;
+  moveUp: (job: JobRef) => Promise<void>;
+  changeModel: (job: JobRef, modelsByLang: Record<string, string>) => Promise<boolean>;
   importFolder: (source: string) => Promise<boolean>;
   /** Locks the session to one language from this audio time (null returns to detection); true when saved. */
   lockLanguage: (lang: string | null, audioMs: number) => Promise<boolean>;

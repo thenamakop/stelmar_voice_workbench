@@ -1787,18 +1787,33 @@ impl Queue {
 
     fn with_job<T>(
         &self,
-        job: i64,
+        job: &JobRef,
         f: impl FnOnce(&mut SessionQueue) -> Result<T, wb_runner::session_queue::Error>,
     ) -> Result<T, String> {
-        let open = plock(&self.open);
-        for s in open.iter() {
-            let mut q = plock(&s.handle.queue);
-            if q.jobs().is_ok_and(|jobs| jobs.iter().any(|j| j.id == job)) {
-                return f(&mut q).map_err(|e| e.to_string());
-            }
-        }
-        Err(format!("job {job} is not in an open session"))
+        with_job_in(&plock(&self.open), &job.session, job.id, f)
     }
+}
+
+/// A job as a command names it: numbers repeat in every session's database, so the session is part of the name.
+#[derive(Debug, serde::Deserialize)]
+pub struct JobRef {
+    session: String,
+    id: i64,
+}
+
+fn with_job_in<T>(
+    open: &[OpenSession],
+    session: &str,
+    job: i64,
+    f: impl FnOnce(&mut SessionQueue) -> Result<T, wb_runner::session_queue::Error>,
+) -> Result<T, String> {
+    if let Some(s) = open.iter().find(|s| s.name == session) {
+        let mut q = plock(&s.handle.queue);
+        if q.jobs().is_ok_and(|jobs| jobs.iter().any(|j| j.id == job)) {
+            return f(&mut q).map_err(|e| e.to_string());
+        }
+    }
+    Err(format!("job {job} of {session} is not in an open session"))
 }
 
 fn queue_of(app: &AppHandle) -> Result<Arc<Queue>, String> {
@@ -1815,16 +1830,16 @@ pub async fn queue_snapshot(app: AppHandle) -> Result<QueueSnapshot, String> {
 }
 
 #[tauri::command]
-pub async fn queue_pause(app: AppHandle, job: Option<i64>) -> Result<(), String> {
+pub async fn queue_pause(app: AppHandle, job: Option<JobRef>) -> Result<(), String> {
     blocking("queue_pause", move || pause_now(&app, job)).await
 }
 
 /// What the `queue_pause` command does (the gate hook runs it too).
-pub(crate) fn pause_now(app: &AppHandle, job: Option<i64>) -> Result<(), String> {
+pub(crate) fn pause_now(app: &AppHandle, job: Option<JobRef>) -> Result<(), String> {
     let q = queue_of(app)?;
     match job {
-        Some(id) => {
-            q.with_job(id, |s| s.set_paused(id, true, clock_ms()))?;
+        Some(job) => {
+            q.with_job(&job, |s| s.set_paused(job.id, true, clock_ms()))?;
             q.manager.cancel_running("the operator paused a job");
         }
         None => {
@@ -1837,16 +1852,16 @@ pub(crate) fn pause_now(app: &AppHandle, job: Option<i64>) -> Result<(), String>
 }
 
 #[tauri::command]
-pub async fn queue_resume(app: AppHandle, job: Option<i64>) -> Result<(), String> {
+pub async fn queue_resume(app: AppHandle, job: Option<JobRef>) -> Result<(), String> {
     blocking("queue_resume", move || resume_now(&app, job)).await
 }
 
 /// What the `queue_resume` command does (the gate hook runs it too).
-pub(crate) fn resume_now(app: &AppHandle, job: Option<i64>) -> Result<(), String> {
+pub(crate) fn resume_now(app: &AppHandle, job: Option<JobRef>) -> Result<(), String> {
     let q = queue_of(app)?;
     match job {
-        Some(id) => {
-            q.with_job(id, |s| s.set_paused(id, false, clock_ms()))?;
+        Some(job) => {
+            q.with_job(&job, |s| s.set_paused(job.id, false, clock_ms()))?;
         }
         None => q.core.set_operator_paused(false),
     }
@@ -1856,10 +1871,10 @@ pub(crate) fn resume_now(app: &AppHandle, job: Option<i64>) -> Result<(), String
 }
 
 #[tauri::command]
-pub async fn queue_move_up(app: AppHandle, job: i64) -> Result<bool, String> {
+pub async fn queue_move_up(app: AppHandle, job: JobRef) -> Result<bool, String> {
     blocking("queue_move_up", move || {
         let q = queue_of(&app)?;
-        let moved = q.with_job(job, |s| s.move_up(job))?;
+        let moved = q.with_job(&job, |s| s.move_up(job.id))?;
         q.manager.poke();
         Ok(moved)
     })
@@ -1869,12 +1884,12 @@ pub async fn queue_move_up(app: AppHandle, job: i64) -> Result<bool, String> {
 #[tauri::command]
 pub async fn queue_change_model(
     app: AppHandle,
-    job: i64,
+    job: JobRef,
     models_by_lang: serde_json::Value,
 ) -> Result<(), String> {
     blocking("queue_change_model", move || {
         let q = queue_of(&app)?;
-        q.with_job(job, |s| s.change_models(job, &models_by_lang))?;
+        q.with_job(&job, |s| s.change_models(job.id, &models_by_lang))?;
         // Running engines were started with the old models: stop them; the remaining units use the new ones.
         q.manager.cancel_running("the models of a job were changed");
         q.manager.poke();
@@ -2648,6 +2663,56 @@ mod tests {
             names(&unfinished_sessions(&root), &root),
             ["2027-02-08/hall-b__talk"]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An open session as `register` builds it, with its rolling job.
+    fn open_session(root: &Path, name: &str) -> OpenSession {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut queue = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)).unwrap();
+        let job = queue
+            .ensure_rolling_job(name, serde_json::json!({}), vec!["en".into()], 0)
+            .unwrap();
+        OpenSession {
+            name: name.to_owned(),
+            dir: dir.clone(),
+            handle: Arc::new(SessionHandle {
+                name: name.to_owned(),
+                queue: Mutex::new(queue),
+                work_dir: dir.join("work"),
+            }),
+            job,
+            languages: vec!["en".into()],
+            submitted: BTreeSet::new(),
+            finished: false,
+            ended_ms: None,
+            night_handled: false,
+            night_cancelled: false,
+            fell_back: false,
+        }
+    }
+
+    fn state_of(s: &OpenSession) -> JobState {
+        plock(&s.handle.queue).jobs().unwrap()[0].state
+    }
+
+    /// Job numbers repeat in every session's database (manual checks of 13 Dec 2026): the session is part of the name.
+    #[test]
+    fn a_job_command_acts_on_the_named_session_only() {
+        let root = resume_root("jobref");
+        let open = [open_session(&root, "a"), open_session(&root, "b")];
+        assert_eq!(open[0].job, open[1].job, "both databases number from 1");
+        let job = open[1].job;
+        with_job_in(&open, "b", job, |q| q.set_paused(job, true, 1)).unwrap();
+        assert_eq!(
+            state_of(&open[0]),
+            JobState::Queued,
+            "the first is untouched"
+        );
+        assert_eq!(state_of(&open[1]), JobState::Paused);
+        assert!(with_job_in(&open, "c", job, |q| q.move_up(job)).is_err());
+        drop(open);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

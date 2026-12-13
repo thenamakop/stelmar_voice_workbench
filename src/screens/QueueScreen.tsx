@@ -24,6 +24,9 @@ import { useRegistry } from "./RegistrySections";
 // pieces as the other screens: a job row per session pass, a progress bar, a Badge for the state, a
 // side card for the scheduler.
 
+/** Job numbers repeat in every session's database. */
+const jobKey = (job: QueueJob) => `${job.session}#${job.id}`;
+
 function minutesLeft(job: QueueJob, rtf: number): string | null {
   if (job.state === "done" || job.remaining_audio_ms <= 0) return null;
   const min = Math.max(1, Math.round((job.remaining_audio_ms / 60000) * rtf));
@@ -78,7 +81,7 @@ function JobCard({
         {job.state !== "done" && (
           <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
             {job.state === "paused" ? (
-              <Button size="sm" variant="secondary" iconLeft="play" onClick={() => void queue.resume(job.id)}>
+              <Button size="sm" variant="secondary" iconLeft="play" onClick={() => void queue.resume(job)}>
                 Resume
               </Button>
             ) : (
@@ -88,7 +91,7 @@ function JobCard({
                 iconLeft="pause"
                 disabled={job.state === "parked"}
                 title={job.state === "parked" ? "Needs attention: see the message below" : undefined}
-                onClick={() => void queue.pause(job.id)}
+                onClick={() => void queue.pause(job)}
               >
                 Pause
               </Button>
@@ -98,7 +101,7 @@ function JobCard({
               variant="secondary"
               iconLeft="arrow-up"
               disabled={!waiting}
-              onClick={() => void queue.moveUp(job.id)}
+              onClick={() => void queue.moveUp(job)}
             >
               Move Up
             </Button>
@@ -451,7 +454,7 @@ export function QueueScreen({ queue, capability }: QueueScreenProps) {
           </Card>
         )}
         {open.map((j) => (
-          <JobCard key={j.id} job={j} queue={queue} onChange={setChanging} speed={speedOf(j)} />
+          <JobCard key={jobKey(j)} job={j} queue={queue} onChange={setChanging} speed={speedOf(j)} />
         ))}
         {done.length > 0 && (
           <>
@@ -459,18 +462,18 @@ export function QueueScreen({ queue, capability }: QueueScreenProps) {
               Finished
             </div>
             {done.map((j) => (
-              <JobCard key={j.id} job={j} queue={queue} onChange={setChanging} speed={speedOf(j)} />
+              <JobCard key={jobKey(j)} job={j} queue={queue} onChange={setChanging} speed={speedOf(j)} />
             ))}
           </>
         )}
       </MainWithSide>
       <ChangeModelDialog
-        key={changing?.id ?? "none"}
+        key={changing ? jobKey(changing) : "none"}
         job={changing}
         registry={registry}
         onClose={() => setChanging(null)}
         onApply={(job, models) => {
-          void queue.changeModel(job.id, models).then((ok) => {
+          void queue.changeModel(job, models).then((ok) => {
             if (ok) setChanging(null);
           });
         }}
