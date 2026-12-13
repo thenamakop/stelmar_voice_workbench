@@ -414,9 +414,7 @@ impl Manager {
                             ),
                         );
                         let mut q = lock(&session.queue);
-                        let added = q
-                            .add_part(part, start_ms, end_ms, sample_rate, &pauses)
-                            .and_then(|()| q.plan_units(job, false));
+                        let added = q.plan_part(job, part, start_ms, end_ms, sample_rate, &pauses);
                         drop(q);
                         match added {
                             Ok(n) if n > 0 => {

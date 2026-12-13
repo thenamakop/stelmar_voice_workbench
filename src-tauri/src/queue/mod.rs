@@ -587,14 +587,7 @@ impl Queue {
         let mut open = plock(&self.open);
         let mut just_stopped: Vec<String> = Vec::new();
         for s in open.iter_mut() {
-            let index = wb_recorder::parts::load(&s.dir).ok();
-            if let Some(index) = index {
-                for p in &index.parts {
-                    if s.submitted.insert(p.part) {
-                        self.submit_part(s, p);
-                    }
-                }
-            }
+            hand_over(s, |s, p| self.submit_part(s, p));
             let is_stopped = session_has_stopped(stopped_dir, recording_dir, &s.dir);
             if is_stopped && !s.finished {
                 s.finished = true;
@@ -846,14 +839,15 @@ impl Queue {
                 let finished = dir.join("session.json").is_file() && !self.is_recording_dir(&dir);
                 if finished {
                     let mut open = plock(&self.open);
-                    if let Some(s) = open.iter_mut().find(|s| s.dir == dir)
-                        && !s.finished
-                    {
-                        s.finished = true;
+                    if let Some(s) = open.iter_mut().find(|s| s.dir == dir) {
                         // When the recording really ended (the night pass starts 30 minutes after the last session),
                         // not when the app was opened again; imports have no `closed_at` and count from now.
-                        s.ended_ms = Some(closed_at_ms(&dir).unwrap_or_else(clock_ms));
-                        self.manager.session_finished(&s.handle, s.job);
+                        close_out(
+                            s,
+                            closed_at_ms(&dir).unwrap_or_else(clock_ms),
+                            |s, p| self.submit_part(s, p),
+                            |s| self.manager.session_finished(&s.handle, s.job),
+                        );
                     }
                 }
             }
@@ -871,6 +865,35 @@ impl Queue {
             .session
             .as_ref()
             .is_some_and(|s| std::path::Path::new(&s.dir) == dir)
+    }
+}
+
+/// Gives `part` every closed part of the session the planner has not had.
+fn hand_over(s: &mut OpenSession, mut part: impl FnMut(&OpenSession, &PartRecord)) {
+    let Ok(index) = wb_recorder::parts::load(&s.dir) else {
+        return;
+    };
+    for p in &index.parts {
+        if s.submitted.insert(p.part) {
+            part(s, p);
+        }
+    }
+}
+
+/// A session whose recording ended before it was registered (a restart, or Close in the recovery dialog): its final
+/// cut, once.
+fn close_out(
+    s: &mut OpenSession,
+    ended_ms: u64,
+    part: impl FnMut(&OpenSession, &PartRecord),
+    finish: impl FnOnce(&OpenSession),
+) {
+    if !s.finished {
+        // The planner serves requests in order: every closed part goes in before the final cut.
+        hand_over(s, part);
+        s.finished = true;
+        s.ended_ms = Some(ended_ms);
+        finish(s);
     }
 }
 
@@ -2713,6 +2736,33 @@ mod tests {
         assert_eq!(state_of(&open[1]), JobState::Paused);
         assert!(with_job_in(&open, "c", job, |q| q.move_up(job)).is_err());
         drop(open);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The planner serves requests in order, so every closed part reaches it before the final cut (finding 1 of the
+    /// manual checks of 13 Dec 2026: Close in the recovery dialog asked for the cut first and planned nothing).
+    #[test]
+    fn a_closed_session_hands_over_its_parts_before_the_final_cut() {
+        let root = resume_root("close-out");
+        let mut s = open_session(&root, "a");
+        std::fs::write(
+            s.dir.join("parts.json"),
+            r#"{"version":1,"parts":[{"part":1,"file":"audio/part-0001.wav","start_ms":0,"duration_ms":20000,
+               "frames":960000,"sample_rate":48000,"channels":1,"sha256":""}]}"#,
+        )
+        .unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        for _ in 0..2 {
+            close_out(
+                &mut s,
+                5,
+                |_, p| seen.borrow_mut().push(format!("part {}", p.part)),
+                |_| seen.borrow_mut().push("final cut".to_owned()),
+            );
+        }
+        assert_eq!(*seen.borrow(), ["part 1", "final cut"]);
+        assert_eq!(s.ended_ms, Some(5));
+        drop(s);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

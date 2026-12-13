@@ -564,3 +564,28 @@ fn a_unit_that_resumed_from_its_staged_file_says_nothing_about_speed() {
     assert_eq!(manager.speed_factor(true), None);
     manager.stop();
 }
+
+/// A session closed after a crash, or a restart right after Stop (manual checks of 13 Dec 2026): in either order of the
+/// final cut and the last part, the unit reaches the end of the session.
+#[test]
+fn the_last_part_is_cut_to_the_end_of_the_session_in_either_order() {
+    for finish_first in [false, true] {
+        let dir = temp(&format!("order-{finish_first}"));
+        let mut q = SessionQueue::open(&dir).unwrap();
+        let job = q
+            .ensure_rolling_job("hall-a", serde_json::json!({}), vec!["en".into()], 1)
+            .unwrap();
+        if finish_first {
+            q.plan_units(job, true).unwrap();
+        }
+        q.plan_part(job, 1, 0, 20_000, 48_000, &PartPauses::default())
+            .unwrap();
+        if !finish_first {
+            q.plan_units(job, true).unwrap();
+        }
+        let ends: Vec<u64> = q.units(job).unwrap().iter().map(|u| u.end_ms).collect();
+        assert_eq!(ends, [20_000], "finish first: {finish_first}");
+        drop(q);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
