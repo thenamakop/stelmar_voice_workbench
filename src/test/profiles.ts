@@ -29,6 +29,24 @@ export function profile(name: string): Capability {
   return structuredClone(p);
 }
 
+/**
+ * A profile with a Hinglish model, plus the pair cell the check would add in front of it (the figures of a
+ * real quick check, 29 Nov 2026), judged as the choice.
+ */
+export function withPair(cap: Capability): Capability {
+  const alone = cap.measurements.find((m) => m.model === "hinglish-q8_0");
+  if (!alone) throw new Error("mock bridge: the profile has no Hinglish cell to pair");
+  cap.measurements.push({
+    ...alone,
+    detector: "small-q5_0",
+    rtf: 0.52,
+    peak_commit_bytes: 4_792_811_520,
+    gpu_local_bytes: 3_340_001_280,
+  });
+  cap.decision.hinglish = { ...cap.decision.hinglish, detector: "small-q5_0", rtf: 0.52 };
+  return cap;
+}
+
 function overrideOn(cap: Capability, kind: OverrideKind): boolean {
   const last = [...cap.overrides].reverse().find((o) => o.kind === kind);
   return !!last && last.enabled && last.confirmed;

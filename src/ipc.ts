@@ -323,6 +323,8 @@ export interface CapMeasurement {
   gpu_local_bytes: number | null;
   truncated_chunks: number;
   live_standin?: boolean;
+  /** Set on a pair row: the small model in front of this one for English chunks. */
+  detector?: string | null;
 }
 
 export interface RollingPick {
@@ -376,6 +378,7 @@ export interface CapDecision {
     rtf: number | null;
     source: string;
     model?: string | null;
+    detector?: string | null;
     night_ok?: boolean;
     night_hours?: number | null;
   };

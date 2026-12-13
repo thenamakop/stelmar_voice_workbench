@@ -25,7 +25,7 @@ export function sameConfig(a: DeviceConfig, b: DeviceConfig): boolean {
 
 export function gib(bytes: number): string {
   const v = bytes / 2 ** 30;
-  return `${v >= 10 ? Math.round(v) : v.toFixed(1)} GB`;
+  return `${v >= 10 ? Math.round(v) : v.toFixed(1)} GiB`;
 }
 
 export function times(rtf: number): string {
@@ -76,10 +76,41 @@ export interface SpeedRow {
   result: { label: string; tone: "success" | "warning" | "info" | "neutral" } | null;
 }
 
-function roleText(m: CapMeasurement): string {
+function roleText(m: CapMeasurement, chosenHinglish: boolean): string {
   const lang = LANG_NAME[m.lang];
+  // A Hindi-only session loads the model alone: the detector belongs to English + Hindi only.
+  if (chosenHinglish) {
+    const front = m.detector ? ` (detector ${m.detector})` : "";
+    return `Rolling, English + Hindi${front} and Hindi only`;
+  }
+  if (m.detector) return `Rolling, ${lang} (detector ${m.detector})`;
   if (m.live_standin) return `Live test, ${lang}`;
   return `${m.mode === "near_live" ? "Near-live" : "Rolling"}, ${lang}`;
+}
+
+/** Whether every processor cell of the model keeps up (profile.rs models_measured_on_processor). */
+function keepsUpOnProcessor(cap: Capability, model: string): boolean {
+  const cells = cap.measurements.filter(
+    (m) => m.model === model && m.config.kind === "cpu" && m.mode === "rolling" && !m.detector,
+  );
+  return cells.length > 0 && cells.every((m) => m.rtf > 0 && m.rtf <= 1);
+}
+
+/** The engine's RAM and, apart, its graphics memory (an integrated adapter takes it out of the same RAM). */
+function memoryText(cap: Capability, m: CapMeasurement): string {
+  // Spaces that do not break, so that a narrow cell wraps only after the dot, never inside a value.
+  const oneLine = (text: string) => text.replace(/ /g, "\u00a0");
+  const ram = oneLine(`${gib(m.peak_commit_bytes)} RAM`);
+  if (!m.gpu_local_bytes) return ram;
+  const shared = m.config.kind === "gpu" && gpuOf(cap, m.config.index)?.kind === "integrated";
+  return `${ram}\u00a0· ${oneLine(`${gib(m.gpu_local_bytes)} ${shared ? "shared graphics" : "card"}`)}`;
+}
+
+/** Said under the table when it has pair rows (the system check adds the two cells; see check.rs). */
+export function pairNote(cap: Capability): string | null {
+  return cap.measurements.some((m) => m.detector)
+    ? "A row with a detector adds the two models' memory, measured separately: they were not measured loaded together."
+    : null;
 }
 
 /** The Speed test table: one row per measurement, with what the rules decided for it. */
@@ -93,6 +124,27 @@ export function speedRows(cap: Capability): SpeedRow[] {
       chosen &&
       (sameConfig(chosen, m.config) ||
         (chosen.kind === "hybrid" && m.config.kind === "gpu" && m.config.index === chosen.gpu));
+    // Where the check chose a Hinglish model, English + Hindi and Hindi-only sessions run on it, not on the
+    // ranked Hindi pick (session.rs is_hinglish_session). The judged cell is the Hindi rolling one.
+    const h = d.hinglish;
+    const hindiOnHinglish = h.ok && !!onChosen && m.lang === "hi" && m.mode === "rolling" && !m.live_standin;
+    const chosenHinglish =
+      hindiOnHinglish && m.model === h.model && (m.detector ?? null) === (h.detector ?? null);
+    // A graphics-only setup that gives up on its graphics engine moves jobs to the processor (executor.rs
+    // cpu_fallback): where the Hinglish model is too slow there, Hindi runs on the ranked pick's cell.
+    // shortcut: the profile has no manifest ranks, so only that row is labelled, and only when it keeps
+    // up; any other fallback model goes unlabelled until the backend sends the order.
+    const fallback =
+      h.ok &&
+      !!h.model &&
+      chosen?.kind === "gpu" &&
+      !keepsUpOnProcessor(cap, h.model) &&
+      m.config.kind === "cpu" &&
+      m.lang === "hi" &&
+      m.mode === "rolling" &&
+      !m.live_standin &&
+      m.model === lang?.rolling?.model &&
+      m.rtf <= 1;
     let result: SpeedRow["result"] = null;
     if (m.live_standin) {
       result =
@@ -106,8 +158,10 @@ export function speedRows(cap: Capability): SpeedRow[] {
           : m.rtf > bars.near_live_rtf || m.truncated_chunks > 0
             ? { label: "Too slow", tone: "warning" }
             : { label: "Fits", tone: "info" };
-    } else if (lang?.rolling?.model === m.model && onChosen) {
+    } else if (chosenHinglish || (lang?.rolling?.model === m.model && onChosen && !hindiOnHinglish)) {
       result = { label: "Chosen", tone: "success" };
+    } else if (fallback) {
+      result = { label: "Fallback", tone: "info" };
     } else if (lang?.night?.model === m.model && onChosen) {
       result = { label: "Fits overnight", tone: "info" };
     } else if (m.rtf > bars.rolling_rtf) {
@@ -115,10 +169,10 @@ export function speedRows(cap: Capability): SpeedRow[] {
     }
     return {
       model: m.model,
-      role: roleText(m),
+      role: fallback ? "Rolling, Hindi, if the graphics engine fails" : roleText(m, chosenHinglish),
       devices: configLabel(cap, m),
       speed: times(m.rtf),
-      memory: gib(m.peak_commit_bytes + (m.gpu_local_bytes ?? 0)),
+      memory: memoryText(cap, m),
       result,
     };
   });

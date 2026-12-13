@@ -74,6 +74,33 @@ test("System screen shows the fingerprint banner, and the Emulated badge only on
   await page.screenshot({ path: `${SHOTS}/system-fingerprint-banner.png` });
 });
 
+test("a stale profile read before the engines are probed gets its notice and Quick Check afterwards", async ({
+  page,
+}) => {
+  await openSystem(page, "tier-c-low", "&fingerprint=changed&probing=1");
+  await expect(page.getByText("Fingerprint 3F2A-91C7")).toBeVisible();
+  await expect(page.getByText(/has changed since the last check/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Run Quick Check", exact: true })).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { finishProbing: () => void }).finishProbing());
+  await expect(page.getByText(/has changed since the last check/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Re-run Quick Check" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run Quick Check", exact: true })).toBeVisible();
+  await ready(page);
+  await page.screenshot({ path: `${SHOTS}/system-stale-profile-after-probing.png` });
+});
+
+test("the speed table marks the Hinglish pair as chosen, with RAM and card memory apart", async ({
+  page,
+}) => {
+  await openSystem(page, "tier-g", "&pair=1");
+  await expect(page.getByText("Rolling, English + Hindi (detector small-q5_0) and Hindi only")).toBeVisible();
+  await expect(page.getByText("4.5 GiB RAM · 3.1 GiB card")).toBeVisible();
+  const note = page.getByText(/not measured loaded together/);
+  await note.scrollIntoViewIfNeeded();
+  await ready(page);
+  await page.screenshot({ path: `${SHOTS}/system-speed-table-pair.png` });
+});
+
 test("a safeguard override asks first", async ({ page }) => {
   await openSystem(page, "tier-c-low");
   await page.getByText("Pause on battery power", { exact: true }).click();
