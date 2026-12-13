@@ -337,7 +337,7 @@ export function QueueScreen({ queue, capability }: QueueScreenProps) {
               <Button
                 variant="secondary"
                 iconLeft="pause"
-                disabled={open.length === 0}
+                disabled={!snap}
                 onClick={() => void queue.pause(null)}
               >
                 Pause All

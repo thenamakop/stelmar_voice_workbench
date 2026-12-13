@@ -57,7 +57,14 @@ describe("Queue screen", () => {
     await openQueue({ queue: "none" });
     expect(await screen.findByText("No jobs")).toBeTruthy();
     expect(screen.getByText("Nothing is waiting to be transcribed")).toBeTruthy();
-    expect((screen.getByRole("button", { name: /Pause All/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("offers Pause All with nothing queued, to hold what comes later", async () => {
+    const calls: string[] = [];
+    await openQueue({ queue: "none", calls });
+    await screen.findByText("No jobs");
+    fireEvent.click(screen.getByRole("button", { name: /Pause All/ }));
+    await waitFor(() => expect(calls).toContain("queue_pause"));
   });
 
   it("shows a row for each job with its models, progress and the ready time", async () => {
