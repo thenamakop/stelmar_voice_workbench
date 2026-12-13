@@ -1731,6 +1731,12 @@ impl Queue {
         let mut seconds = Vec::new();
         let open = plock(&self.open);
         let profile = self.profile();
+        // After the graphics engine was given up on, the jobs still to do run on the processor: their card says so and
+        // their estimate takes the processor's speed.
+        let on_processor = profile
+            .as_ref()
+            .filter(|_| self.manager.gpu_abandoned())
+            .map(ProfileView::on_processor);
         let verdict = self.core.verdict();
         for s in open.iter() {
             let q = plock(&s.handle.queue);
@@ -1747,19 +1753,22 @@ impl Queue {
                     .count();
                 let audio_ms = units.iter().map(|u| u.end_ms).max().unwrap_or(0);
                 let remaining = q.remaining_audio_ms(j.id).unwrap_or(0);
+                let profile = match &on_processor {
+                    Some(v) if j.state != JobState::Done => Some(v),
+                    _ => profile.as_ref(),
+                };
                 if matches!(j.state, JobState::Queued | JobState::Running) {
                     // This computer's measured speed for sessions of this kind once a unit of one has finished;
                     // until then the provisional detection allowance for several languages (owner, 17 Nov 2026).
-                    let class = profile
-                        .as_ref()
-                        .map_or(wb_queue::speed::DeviceClass::Cpu, |p| p.night_class());
+                    let class =
+                        profile.map_or(wb_queue::speed::DeviceClass::Cpu, |p| p.night_class());
                     let factor = job_planning_factor(
                         &j,
                         self.manager.speed_factor(j.languages.len() > 1),
                         class,
                     );
                     seconds.push(job_seconds_left(
-                        profile.as_ref(),
+                        profile,
                         &j,
                         remaining,
                         &language_mix(&q, &j.revision),
@@ -1767,7 +1776,6 @@ impl Queue {
                     ));
                 }
                 let devices = profile
-                    .as_ref()
                     .map(|p| job_devices(p, verdict.fewer_threads, &units))
                     .unwrap_or_default();
                 rows.push(JobRow {
@@ -2183,6 +2191,48 @@ mod tests {
             finished_ms: None,
             error: None,
         }
+    }
+
+    /// Manual checks of 13 Dec 2026, finding 8: after the graphics engine was given up on, the units ran with the
+    /// graphics setup's 2 threads and the card still said Graphics.
+    #[test]
+    fn the_processor_fallback_takes_the_processor_setups_threads_and_says_processor() {
+        use wb_capability::{ConfigChoice, DeviceConfig, Lang, Mode};
+        let mut cap = wb_capability::parse_capability(include_str!(
+            "../../../crates/wb-capability/fixtures/tier-g.json"
+        ))
+        .unwrap();
+        cap.decision.config = Some(ConfigChoice {
+            config: DeviceConfig::Gpu { index: 0 },
+            cpu_threads: 2,
+            ..cap.decision.config.clone().unwrap()
+        });
+        let mut cell = cap
+            .profile
+            .measurements
+            .iter()
+            .find(|m| m.mode == Mode::Rolling && m.lang == Lang::En && m.detector.is_none())
+            .unwrap()
+            .clone();
+        cell.config = DeviceConfig::Cpu;
+        cell.threads = 23;
+        cell.rtf = 1.5;
+        cap.profile
+            .measurements
+            .retain(|m| m.config != DeviceConfig::Cpu);
+        cap.profile.measurements.push(cell.clone());
+        let p = ProfileView::from_capability(&cap, vec![]);
+
+        assert_eq!(executor::unit_threads(&p, Device::Cpu, 0), 23);
+        assert_eq!(executor::unit_threads(&p, Device::Cpu, 1), 22);
+        assert_eq!(executor::unit_threads(&p, Device::Gpu, 0), 2);
+        let fallback = p.on_processor();
+        let rows = job_devices(&fallback, 0, &[]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].device.as_str(), rows[0].threads), ("cpu", 23));
+        let job = rolling_job(serde_json::json!({ "en": cell.model }), &["en"]);
+        let left = job_seconds_left(Some(&fallback), &job, 3_600_000, &Default::default(), None);
+        assert!((left - 3600.0 * 1.5).abs() < 1e-6, "{left}");
     }
 
     #[test]

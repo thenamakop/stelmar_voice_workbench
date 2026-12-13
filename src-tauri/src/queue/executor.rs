@@ -142,13 +142,8 @@ impl AppExecutor {
             return Err("the job has no model for any language".into());
         }
         let gpu = claim.device == Device::Gpu;
-        let base = profile.cpu_threads.max(1);
         let fewer = self.threads_fewer.load(std::sync::atomic::Ordering::SeqCst);
-        let mut threads = base.saturating_sub(fewer).max(1);
-        if gpu {
-            // A graphics engine needs few processor threads (its own decoder feed).
-            threads = threads.min(2);
-        }
+        let threads = unit_threads(profile, claim.device, fewer);
         let role = match claim.job.kind {
             wb_queue::store::JobKind::Night => "night",
             _ => "rolling",
@@ -176,6 +171,22 @@ impl AppExecutor {
                 None
             },
         })
+    }
+}
+
+/// The processor threads of one unit: the configuration's less the scheduler's reduction, at least 1. A graphics
+/// engine takes at most 2 (it only feeds its decoder).
+pub(crate) fn unit_threads(profile: &ProfileView, device: Device, fewer: u32) -> u32 {
+    // A processor unit on a graphics-only setup is the fallback: it takes the processor's own threads.
+    let base = match device {
+        Device::Gpu => profile.cpu_threads,
+        Device::Cpu => profile.on_processor().cpu_threads,
+    };
+    let threads = base.max(1).saturating_sub(fewer).max(1);
+    if device == Device::Gpu {
+        threads.min(2)
+    } else {
+        threads
     }
 }
 
