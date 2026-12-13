@@ -818,7 +818,7 @@ impl Queue {
     fn resume_unfinished(&self) {
         let st = self.app.state::<AppState>();
         let root = lock(&st.settings).recordings_root();
-        for (dir, languages) in unfinished_sessions(&root) {
+        for (dir, languages) in unfinished_sessions(&root, clock_ms()) {
             if !self.resume_one(dir, &languages) {
                 return;
             }
@@ -967,19 +967,19 @@ fn is_closed(dir: &Path) -> bool {
         .is_ok_and(|v| v.get("closed_at").is_some_and(|c| !c.is_null()))
 }
 
-/// The sessions under the recordings folder a restart must pick up again: a queued, running or paused job and a rolling
-/// job that names the languages, with the folder's own languages. A session whose recording was never closed is left to
-/// the recovery dialog (it is not finished, and its audio may still be resumed).
-fn unfinished_sessions(root: &Path) -> Vec<(PathBuf, Vec<String>)> {
+/// The sessions under the recordings folder a restart must pick up again: a queued, running or paused job, or a night
+/// pass still due, and a rolling job that names the languages, with the folder's own languages. A session whose
+/// recording was never closed is left to the recovery dialog (it is not finished, and its audio may still be resumed).
+fn unfinished_sessions(root: &Path, now_ms: u64) -> Vec<(PathBuf, Vec<String>)> {
     wb_queue::layout::session_dirs(root)
         .into_iter()
-        .filter_map(|dir| unfinished_session(&dir))
+        .filter_map(|dir| unfinished_session(&dir, now_ms))
         .collect()
 }
 
 /// One session folder of [`unfinished_sessions`]: its folder and languages when a restart (or a closed recovery) must
 /// register it.
-fn unfinished_session(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
+fn unfinished_session(dir: &Path, now_ms: u64) -> Option<(PathBuf, Vec<String>)> {
     if !dir.join("transcript.db").is_file() || !is_closed(dir) {
         return None;
     }
@@ -994,12 +994,20 @@ fn unfinished_session(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
             JobState::Queued | JobState::Running | JobState::Paused
         )
     });
+    // A finished first pass with no night job waits for the night, which ends at the next 08:00 IST after the close
+    // (owner, 13 Dec 2026): a missed night is not carried into the next one.
+    let night_open_since = wb_queue::night::deadline_ms(now_ms).saturating_sub(wb_queue::DAY_MS);
+    let night_due = jobs
+        .iter()
+        .any(|j| j.kind == JobKind::Rolling && j.state == JobState::Done)
+        && !jobs.iter().any(|j| j.kind == JobKind::Night)
+        && closed_at_ms(dir).is_some_and(|closed| closed > night_open_since);
     let languages = jobs
         .into_iter()
         .find(|j| j.kind == JobKind::Rolling)
         .map(|j| j.languages)
         .unwrap_or_default();
-    (unfinished && !languages.is_empty()).then(|| (dir.to_path_buf(), languages))
+    ((unfinished || night_due) && !languages.is_empty()).then(|| (dir.to_path_buf(), languages))
 }
 
 /// A session recovery just closed (the operator chose Close): its unfinished jobs go to the queue now, not at the next
@@ -1008,7 +1016,7 @@ pub(crate) fn resume_closed_session(app: &AppHandle, dir: &str) {
     let Some(state) = app.try_state::<QueueState>() else {
         return;
     };
-    if let Some((dir, languages)) = unfinished_session(Path::new(dir)) {
+    if let Some((dir, languages)) = unfinished_session(Path::new(dir), clock_ms()) {
         state.0.resume_one(dir, &languages);
     }
 }
@@ -2396,6 +2404,34 @@ mod tests {
         }
     }
 
+    fn ist_ms(local: &str) -> u64 {
+        let at = wb_recorder::util::parse_rfc3339(&format!("{local}+05:30")).unwrap();
+        u64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap()
+    }
+
+    /// Manual checks of 13 Dec 2026, finding 13: a restart forgot every session that still waited for its night pass.
+    /// The session below closed at 12:00 IST on 8 Feb; its night is open until 08:00 on 9 Feb.
+    #[test]
+    fn a_restart_keeps_a_session_that_still_waits_for_its_night_pass() {
+        let root = resume_root("night-due");
+        session_folder(
+            &root.join("2027-02-08").join("hall-a__talk"),
+            JobState::Done,
+            Some(true),
+        );
+        for now in ["2027-02-08T12:05:00", "2027-02-09T02:00:00"] {
+            assert_eq!(
+                names(&unfinished_sessions(&root, ist_ms(now)), &root),
+                ["2027-02-08/hall-a__talk"],
+                "{now}"
+            );
+        }
+        for now in ["2027-02-09T08:00:00", "2027-02-09T10:00:00"] {
+            assert!(unfinished_sessions(&root, ist_ms(now)).is_empty(), "{now}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn resume_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("wb-resume-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -2425,7 +2461,7 @@ mod tests {
             JobState::Queued,
             Some(true),
         );
-        let found = unfinished_sessions(&root);
+        let found = unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00"));
         assert_eq!(names(&found, &root), ["2027-02-08/hall-a__talk"]);
         assert_eq!(found[0].1, ["en", "hi"]);
         let _ = std::fs::remove_dir_all(&root);
@@ -2435,7 +2471,13 @@ mod tests {
     fn a_flat_imported_session_is_still_resumed() {
         let root = resume_root("flat");
         session_folder(&root.join("imported-talk"), JobState::Running, Some(true));
-        assert_eq!(names(&unfinished_sessions(&root), &root), ["imported-talk"]);
+        assert_eq!(
+            names(
+                &unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")),
+                &root
+            ),
+            ["imported-talk"]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2448,7 +2490,7 @@ mod tests {
             Some(true),
         );
         session_folder(&root.join("imported-talk"), JobState::Done, Some(true));
-        assert!(unfinished_sessions(&root).is_empty());
+        assert!(unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2497,7 +2539,10 @@ mod tests {
             .unwrap();
         drop(t);
         assert_eq!(
-            names(&unfinished_sessions(&root), &root),
+            names(
+                &unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")),
+                &root
+            ),
             ["2027-02-08/hall-a__talk"]
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -2534,7 +2579,10 @@ mod tests {
         let dir = root.join("2027-02-08").join("hall-a__talk");
         session_with_night_job(&dir, JobState::Done, "held");
         assert_eq!(
-            names(&unfinished_sessions(&root), &root),
+            names(
+                &unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")),
+                &root
+            ),
             ["2027-02-08/hall-a__talk"]
         );
         // What `register` reads when it reopens the store: the hold is the job's own state.
@@ -2590,7 +2638,10 @@ mod tests {
         let root = resume_root("unneeded");
         let dir = root.join("2027-02-08").join("hall-a__talk");
         session_with_night_job(&dir, JobState::Done, "held");
-        assert_eq!(unfinished_sessions(&root).len(), 1);
+        assert_eq!(
+            unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")).len(),
+            1
+        );
         let mut q = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)).unwrap();
         assert!(close_unneeded_night_job(&mut q, 9));
         let night = q
@@ -2603,7 +2654,7 @@ mod tests {
         assert_eq!(night.error.as_deref(), Some(NIGHT_NOT_NEEDED));
         drop(q);
         // Parked is not picked up again, so the session is no longer registered at every restart.
-        assert!(unfinished_sessions(&root).is_empty());
+        assert!(unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")).is_empty());
         // Nothing left to close: a second call does nothing.
         let mut q = SessionQueue::open_with_clock(&dir, Arc::new(ist_text)).unwrap();
         assert!(!close_unneeded_night_job(&mut q, 10));
@@ -2619,7 +2670,10 @@ mod tests {
             Some(true),
         );
         assert_eq!(
-            names(&unfinished_sessions(&root), &root),
+            names(
+                &unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")),
+                &root
+            ),
             ["2027-02-08/hall-a__talk"]
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -2639,7 +2693,7 @@ mod tests {
             JobState::Parked,
             Some(true),
         );
-        assert!(unfinished_sessions(&root).is_empty());
+        assert!(unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2683,7 +2737,10 @@ mod tests {
             Some(true),
         );
         assert_eq!(
-            names(&unfinished_sessions(&root), &root),
+            names(
+                &unfinished_sessions(&root, ist_ms("2027-02-09T10:00:00")),
+                &root
+            ),
             ["2027-02-08/hall-b__talk"]
         );
         let _ = std::fs::remove_dir_all(&root);
