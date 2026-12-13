@@ -240,17 +240,11 @@ impl Events for AppEvents {
     }
 
     fn log(&self, level: LogLevel, text: &str) {
-        match level {
-            LogLevel::Info => tracing::info!(target: "queue", "{text}"),
-            LogLevel::Warn => tracing::warn!(target: "queue", "{text}"),
-            LogLevel::Error => tracing::error!(target: "queue", "{text}"),
-        }
-        self.core.push_log(text.to_owned());
+        self.core.push_log_at(level, text.to_owned());
     }
 
     fn problem(&self, text: &str) {
-        tracing::error!(target: "queue", "{text}");
-        self.core.push_log(text.to_owned());
+        self.core.push_log_at(LogLevel::Error, text.to_owned());
         let _ = self.app.state::<AppState>().events.send(Notice::event(
             NoticeLevel::Error,
             "queue",

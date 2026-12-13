@@ -56,6 +56,28 @@ describe("Queue screen", () => {
     expect(within(second).getByText("Waiting")).toBeTruthy();
   });
 
+  it("titles a notice from the queue as the queue's, not the recorder's", async () => {
+    let channel = 0;
+    const ipc = bridge({ profile: true, capability: "tier-c-low" });
+    mockIPC((cmd, args) => {
+      if (cmd === "subscribe_events") channel = (args as { onEvent: { id: number } }).onEvent.id;
+      return ipc(cmd, args);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sessions" });
+    const message = "the graphics engine failed; the rest of this run continues on the processor";
+    const internals = (
+      window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }
+    ).__TAURI_INTERNALS__;
+    internals.runCallback(channel, {
+      index: 0,
+      message: { kind: "notice", level: "warning", source: "queue", message },
+    });
+    const toast = (await screen.findByText(message)).parentElement as HTMLElement;
+    expect(within(toast).getByText("Queue")).toBeTruthy();
+    expect(within(toast).queryByText("Recorder")).toBeNull();
+  });
+
   it("says that a job the operator paused stays paused until resumed", async () => {
     const held = "held: another session started after the night pass was planned";
     await openQueueWith(

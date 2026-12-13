@@ -37,7 +37,8 @@ pub trait Events: Send + Sync {
     fn changed(&self);
     /// A line for the scheduler log (a wait and its reason, a failure, a lowered thread count).
     fn log(&self, level: LogLevel, text: &str);
-    /// A job is parked or a failure needs the operator's eyes: a Toast.
+    /// A job is parked or a failure needs the operator's eyes: a scheduler log line and a Toast. One call is enough;
+    /// calling `log` with the same text writes it twice.
     fn problem(&self, text: &str);
     /// A unit of an English + Hindi session was decoded on the processor without the Hinglish model after the graphics
     /// engine failed (the unit is already flagged in the session folder): the app decides between the night redo and
@@ -661,7 +662,6 @@ impl Manager {
                         "{}: the graphics engine was given up on and {why}, so the units of job {} wait; nothing is lost.",
                         session.name, claim.job.id
                     );
-                    self.events.log(LogLevel::Warn, &text);
                     self.events.problem(&text);
                 }
                 false
@@ -697,7 +697,6 @@ impl Manager {
                             claim.unit.idx,
                             models
                         );
-                        self.events.log(LogLevel::Warn, &text);
                         self.events.problem(&text);
                         self.poke();
                     }
@@ -713,7 +712,6 @@ impl Manager {
                     session.name, claim.unit.idx
                 );
                 let _ = lock(&session.queue).park_job(job, &text, now);
-                self.events.log(LogLevel::Warn, &text);
                 self.events.problem(&text);
             }
             CpuFallback::NotApplicable => self.events.problem(&format!(

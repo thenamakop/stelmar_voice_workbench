@@ -636,6 +636,12 @@ mod tests {
             let heard_units = lock(&heard.without_hinglish).clone();
             let cpu_models = lock(&exec.cpu_models).clone();
             manager.stop();
+            // Manual checks of 13 Dec 2026, finding 10: one event, one line.
+            let said = lock(&heard.lines)
+                .iter()
+                .filter(|l| l.contains("the rest of this run continues on the processor"))
+                .count();
+            assert_eq!(said, 1, "{:?}", lock(&heard.lines));
             (
                 profile,
                 units,
