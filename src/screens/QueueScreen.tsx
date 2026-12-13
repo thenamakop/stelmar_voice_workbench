@@ -59,7 +59,7 @@ function JobCard({
   const left = minutesLeft(job, speed);
   const waiting = job.state === "queued" || job.state === "running";
   // Under Pause All nothing runs, whatever the job's own state says.
-  const [tone, label] = STATE_BADGE[held && waiting ? "paused" : job.state];
+  const [tone, label] = held && waiting ? (["warning", "Held"] as const) : STATE_BADGE[job.state];
   return (
     <Card
       padding={px(16, 20)}

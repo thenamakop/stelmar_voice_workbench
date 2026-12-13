@@ -48,7 +48,8 @@ describe("Queue screen", () => {
     await openQueueWith(snapshot);
     const first = await screen.findByRole("group", { name: "Job First Talk" });
     const second = screen.getByRole("group", { name: "Job Second Talk" });
-    for (const card of [first, second]) expect(within(card).getByText("Paused")).toBeTruthy();
+    // "Held", the Scheduler card's word: the card's own button still says Pause.
+    for (const card of [first, second]) expect(within(card).getByText("Held")).toBeTruthy();
     expect(within(first).queryByText("Running")).toBeNull();
     snapshot.scheduler = { ...snapshot.scheduler, paused: null, operator_paused: false };
     fireEvent.click(screen.getByRole("button", { name: /Resume All/ }));
