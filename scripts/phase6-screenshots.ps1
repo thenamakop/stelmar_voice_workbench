@@ -11,6 +11,9 @@ Push-Location $root
 try {
     pnpm playwright test e2e/sessions.spec.ts
     if ($LASTEXITCODE -ne 0) { throw "playwright exited with $LASTEXITCODE" }
+    # The System screen's stale-profile notice and Hinglish speed table, and the Queue screen's free memory.
+    pnpm playwright test e2e/system.spec.ts e2e/queue.spec.ts --grep 'stale profile read|Hinglish pair|busy day'
+    if ($LASTEXITCODE -ne 0) { throw "playwright exited with $LASTEXITCODE" }
 } finally {
     Pop-Location
     Remove-Item Env:\WB_SCREENSHOT_DIR -ErrorAction SilentlyContinue
