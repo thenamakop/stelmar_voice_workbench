@@ -403,14 +403,17 @@ impl ProfileView {
     }
 
     /// What a graphics-only setup runs with once its graphics engine was given up on: the processor, with the thread
-    /// count its processor cells were measured with (not the graphics setup's one or two). Other setups are unchanged.
-    pub fn on_processor(&self) -> ProfileView {
+    /// count its processor cells were measured with (not the graphics setup's one or two). While a recording is open it
+    /// keeps the setup's own count: the recorder safety test of a graphics setup never ran more beside the recorder
+    /// (audit of 13 Dec 2026). Other setups are unchanged.
+    pub fn on_processor(&self, recording: bool) -> ProfileView {
         let mut v = self.clone();
         if matches!(self.config, Some(DeviceConfig::Gpu { .. })) {
             v.config = Some(DeviceConfig::Cpu);
             v.gpu_index = None;
             let measured = self.peaks.iter().filter(|p| !p.gpu && p.rolling);
-            if let Some(threads) = measured.map(|p| p.threads).max().filter(|t| *t > 0) {
+            let threads = measured.map(|p| p.threads).max().filter(|t| *t > 0);
+            if let Some(threads) = threads.filter(|_| !recording) {
                 v.cpu_threads = threads;
             }
         }

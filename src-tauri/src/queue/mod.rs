@@ -271,6 +271,8 @@ struct OpenSession {
     submitted: BTreeSet<u32>,
     /// Stop was seen and the final cut was asked for.
     finished: bool,
+    /// The parts list could not be read (said once).
+    parts_unreadable: bool,
     /// When Stop was seen (the scheduler's clock): the night pass starts 30 minutes after the last one.
     ended_ms: Option<u64>,
     /// The night pass has been planned for this session (or skipped, with the reason logged).
@@ -456,6 +458,7 @@ impl Queue {
             languages: languages.to_vec(),
             submitted: BTreeSet::new(),
             finished: false,
+            parts_unreadable: false,
             ended_ms: None,
             night_handled: false,
             night_cancelled: night_held,
@@ -531,7 +534,7 @@ impl Queue {
             }
         }
         drop(open);
-        self.core.push_log(redo.text.clone());
+        self.core.push_log_at(LogLevel::Warn, redo.text.clone());
         let _ = self.app.state::<AppState>().events.send(Notice::event(
             NoticeLevel::Warning,
             "queue",
@@ -581,9 +584,9 @@ impl Queue {
         let mut open = plock(&self.open);
         let mut just_stopped: Vec<String> = Vec::new();
         for s in open.iter_mut() {
-            hand_over(s, |s, p| self.submit_part(s, p));
+            let handed = hand_over(s, |s, p| self.submit_part(s, p));
             let is_stopped = session_has_stopped(stopped_dir, recording_dir, &s.dir);
-            if is_stopped && !s.finished {
+            if is_stopped && handed && !s.finished {
                 s.finished = true;
                 s.ended_ms = Some(clock_ms());
                 self.manager.session_finished(&s.handle, s.job);
@@ -686,12 +689,14 @@ pub fn init(app: &AppHandle, feed: Arc<Feed>, parts_rx: Receiver<PartRecord>) {
 
     let profile_for_exec = readings.clone();
     let open_for_exec = open.clone();
+    let recording_for_exec = readings.clone();
     let executor = Arc::new(AppExecutor::new(Environment {
         models_dir: models_dir.clone(),
         manifest,
         engines,
         scrub_env,
         profile: Arc::new(move || profile_for_exec.profile()),
+        recording: Arc::new(move || recording_for_exec.recording()),
         contexts: Arc::new(move |name| {
             plock(&open_for_exec)
                 .iter()
@@ -862,16 +867,27 @@ impl Queue {
     }
 }
 
-/// Gives `part` every closed part of the session the planner has not had.
-fn hand_over(s: &mut OpenSession, mut part: impl FnMut(&OpenSession, &PartRecord)) {
-    let Ok(index) = wb_recorder::parts::load(&s.dir) else {
-        return;
+/// Gives `part` every closed part of the session the planner has not had. False when the parts list cannot be read:
+/// the final cut must then wait, or each later part would end a unit where it ends, pause or not.
+fn hand_over(s: &mut OpenSession, mut part: impl FnMut(&OpenSession, &PartRecord)) -> bool {
+    let index = match wb_recorder::parts::load(&s.dir) {
+        Ok(index) => index,
+        Err(e) => {
+            if !std::mem::replace(&mut s.parts_unreadable, true) {
+                tracing::warn!(
+                    "queue: {}: {e}; the final cut waits for the parts list",
+                    s.name
+                );
+            }
+            return false;
+        }
     };
     for p in &index.parts {
         if s.submitted.insert(p.part) {
             part(s, p);
         }
     }
+    true
 }
 
 /// A session whose recording ended before it was registered (a restart, or Close in the recovery dialog): its final
@@ -882,9 +898,8 @@ fn close_out(
     part: impl FnMut(&OpenSession, &PartRecord),
     finish: impl FnOnce(&OpenSession),
 ) {
-    if !s.finished {
-        // The planner serves requests in order: every closed part goes in before the final cut.
-        hand_over(s, part);
+    // The planner serves requests in order: every closed part goes in before the final cut.
+    if !s.finished && hand_over(s, part) {
         s.finished = true;
         s.ended_ms = Some(ended_ms);
         finish(s);
@@ -965,15 +980,33 @@ fn is_closed(dir: &Path) -> bool {
 /// pass still due, and a rolling job that names the languages, with the folder's own languages. A session whose
 /// recording was never closed is left to the recovery dialog (it is not finished, and its audio may still be resumed).
 fn unfinished_sessions(root: &Path, now_ms: u64) -> Vec<(PathBuf, Vec<String>)> {
-    wb_queue::layout::session_dirs(root)
+    let found: Vec<Restart> = wb_queue::layout::session_dirs(root)
         .into_iter()
-        .filter_map(|dir| unfinished_session(&dir, now_ms))
+        .filter_map(|dir| restart_state(&dir, now_ms))
+        .collect();
+    // While a night plan of this night is in force, a session without a night job was left out of it on purpose (it
+    // did not fit before 08:00): planned again on its own it would run ahead of the planned ones.
+    let planned = found.iter().any(|r| r.night_planned);
+    found
+        .into_iter()
+        .filter(|r| r.unfinished || (r.night_due && !planned))
+        .map(|r| (r.dir, r.languages))
         .collect()
 }
 
-/// One session folder of [`unfinished_sessions`]: its folder and languages when a restart (or a closed recovery) must
-/// register it.
-fn unfinished_session(dir: &Path, now_ms: u64) -> Option<(PathBuf, Vec<String>)> {
+/// What a restart finds in one session folder.
+struct Restart {
+    dir: PathBuf,
+    languages: Vec<String>,
+    /// A queued, running or paused job.
+    unfinished: bool,
+    /// A finished first pass with no night job, in the night that is still open.
+    night_due: bool,
+    /// A queued or running night job of the night that is still open.
+    night_planned: bool,
+}
+
+fn restart_state(dir: &Path, now_ms: u64) -> Option<Restart> {
     if !dir.join("transcript.db").is_file() || !is_closed(dir) {
         return None;
     }
@@ -988,20 +1021,30 @@ fn unfinished_session(dir: &Path, now_ms: u64) -> Option<(PathBuf, Vec<String>)>
             JobState::Queued | JobState::Running | JobState::Paused
         )
     });
-    // A finished first pass with no night job waits for the night, which ends at the next 08:00 IST after the close
-    // (owner, 13 Dec 2026): a missed night is not carried into the next one.
+    // The night that is still open started at the last 08:00 IST (owner, 13 Dec 2026): a missed night is not carried
+    // into the next one.
     let night_open_since = wb_queue::night::deadline_ms(now_ms).saturating_sub(wb_queue::DAY_MS);
-    let night_due = jobs
-        .iter()
-        .any(|j| j.kind == JobKind::Rolling && j.state == JobState::Done)
-        && !jobs.iter().any(|j| j.kind == JobKind::Night)
-        && closed_at_ms(dir).is_some_and(|closed| closed > night_open_since);
+    let this_night = closed_at_ms(dir).is_some_and(|closed| closed > night_open_since);
+    let night = jobs.iter().find(|j| j.kind == JobKind::Night);
+    let night_planned = this_night
+        && night.is_some_and(|j| matches!(j.state, JobState::Queued | JobState::Running));
+    let night_due = this_night
+        && night.is_none()
+        && jobs
+            .iter()
+            .any(|j| j.kind == JobKind::Rolling && j.state == JobState::Done);
     let languages = jobs
         .into_iter()
         .find(|j| j.kind == JobKind::Rolling)
         .map(|j| j.languages)
-        .unwrap_or_default();
-    ((unfinished || night_due) && !languages.is_empty()).then(|| (dir.to_path_buf(), languages))
+        .filter(|l| !l.is_empty())?;
+    Some(Restart {
+        dir: dir.to_path_buf(),
+        languages,
+        unfinished,
+        night_due,
+        night_planned,
+    })
 }
 
 /// A session recovery just closed (the operator chose Close): its unfinished jobs go to the queue now, not at the next
@@ -1010,8 +1053,10 @@ pub(crate) fn resume_closed_session(app: &AppHandle, dir: &str) {
     let Some(state) = app.try_state::<QueueState>() else {
         return;
     };
-    if let Some((dir, languages)) = unfinished_session(Path::new(dir), clock_ms()) {
-        state.0.resume_one(dir, &languages);
+    if let Some(r) = restart_state(Path::new(dir), clock_ms())
+        && (r.unfinished || r.night_due)
+    {
+        state.0.resume_one(r.dir, &r.languages);
     }
 }
 
@@ -1392,9 +1437,10 @@ impl Queue {
             match dropped {
                 Ok(true) => {
                     dropped_count += 1;
-                    self.core.push_log(format!(
-                        "night safety switch: {name} is dropped from the night ({why})"
-                    ));
+                    self.core.push_log_at(
+                        LogLevel::Warn,
+                        format!("night safety switch: {name} is dropped from the night ({why})"),
+                    );
                     // The operator sees it: the rolling transcript is what the session keeps.
                     let _ = self.app.state::<AppState>().events.send(Notice::event(
                         NoticeLevel::Warning,
@@ -1514,6 +1560,13 @@ pub fn on_session_started(app: &AppHandle, dir: &str, expected: &[String], scrip
     }
     let name = wb_queue::layout::session_key(&dir);
     laps.lap("profile read");
+    if queue.manager.gpu_abandoned() {
+        // A processor unit started on more threads than are safe beside the recorder is stopped; it goes on from its
+        // last committed chunk with the recording's count.
+        queue
+            .manager
+            .cancel_running("a recording started during the processor fallback");
+    }
     match queue.register(dir, &languages, &profile) {
         Ok(()) => {
             laps.lap("registration");
@@ -1531,7 +1584,7 @@ pub fn on_session_started(app: &AppHandle, dir: &str, expected: &[String], scrip
                 "queue",
                 e.clone(),
             ));
-            queue.core.push_log(e);
+            queue.core.push_log_at(LogLevel::Warn, e);
         }
     }
 }
@@ -1730,7 +1783,14 @@ impl Queue {
         let on_processor = profile
             .as_ref()
             .filter(|_| self.manager.gpu_abandoned())
-            .map(ProfileView::on_processor);
+            .map(|p| {
+                p.on_processor(
+                    self.app
+                        .state::<AppState>()
+                        .recording
+                        .load(Ordering::SeqCst),
+                )
+            });
         let verdict = self.core.verdict();
         for s in open.iter() {
             let q = plock(&s.handle.queue);
@@ -2217,10 +2277,15 @@ mod tests {
         cap.profile.measurements.push(cell.clone());
         let p = ProfileView::from_capability(&cap, vec![]);
 
-        assert_eq!(executor::unit_threads(&p, Device::Cpu, 0), 23);
-        assert_eq!(executor::unit_threads(&p, Device::Cpu, 1), 22);
-        assert_eq!(executor::unit_threads(&p, Device::Gpu, 0), 2);
-        let fallback = p.on_processor();
+        assert_eq!(executor::unit_threads(&p, Device::Cpu, 0, false), 23);
+        assert_eq!(executor::unit_threads(&p, Device::Cpu, 1, false), 22);
+        assert_eq!(executor::unit_threads(&p, Device::Gpu, 0, false), 2);
+        // The recorder safety test of a graphics setup never ran 23 processor threads beside the recorder (audit of
+        // 13 Dec 2026): while a recording is open the fallback keeps the setup's own count.
+        assert_eq!(executor::unit_threads(&p, Device::Cpu, 0, true), 2);
+        let during = job_devices(&p.on_processor(true), 0, &[]);
+        assert_eq!((during[0].device.as_str(), during[0].threads), ("cpu", 2));
+        let fallback = p.on_processor(false);
         let rows = job_devices(&fallback, 0, &[]);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].device.as_str(), rows[0].threads), ("cpu", 23));
@@ -2474,6 +2539,48 @@ mod tests {
             assert!(unfinished_sessions(&root, ist_ms(now)).is_empty(), "{now}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn night_job(dir: &Path, state: JobState) {
+        let mut t = wb_queue::revision::Transcript::open(dir).unwrap();
+        let job = t
+            .store_mut()
+            .create_job(&wb_queue::store::NewJob {
+                session: dir.file_name().unwrap().to_string_lossy().into_owned(),
+                kind: JobKind::Night,
+                models_by_lang: serde_json::json!({}),
+                languages: vec!["en".into(), "hi".into()],
+                revision: "post-2".into(),
+                created_ms: 0,
+            })
+            .unwrap();
+        if state != JobState::Queued {
+            t.store_mut().set_job_state(job, state, None, 1).unwrap();
+        }
+    }
+
+    /// A night plan in force left the other session out on purpose (it did not fit before 08:00): a restart must not
+    /// plan it again on its own, ahead of the planned ones. Held night jobs are not a plan in force.
+    #[test]
+    fn a_session_the_night_plan_left_out_is_not_planned_again_by_a_restart() {
+        for (state, expected) in [
+            (JobState::Queued, vec!["2027-02-08/a"]),
+            (JobState::Running, vec!["2027-02-08/a"]),
+            (JobState::Paused, vec!["2027-02-08/a", "2027-02-08/c"]),
+        ] {
+            let root = resume_root(&format!("night-left-out-{state:?}"));
+            for name in ["a", "c"] {
+                session_folder(
+                    &root.join("2027-02-08").join(name),
+                    JobState::Done,
+                    Some(true),
+                );
+            }
+            night_job(&root.join("2027-02-08").join("a"), state);
+            let found = unfinished_sessions(&root, ist_ms("2027-02-09T02:00:00"));
+            assert_eq!(names(&found, &root), expected, "{state:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     fn resume_root(name: &str) -> PathBuf {
@@ -2810,6 +2917,7 @@ mod tests {
             languages: vec!["en".into()],
             submitted: BTreeSet::new(),
             finished: false,
+            parts_unreadable: false,
             ended_ms: None,
             night_handled: false,
             night_cancelled: false,
@@ -2837,6 +2945,23 @@ mod tests {
         assert_eq!(state_of(&open[1]), JobState::Paused);
         assert!(with_job_in(&open, "c", job, |q| q.move_up(job)).is_err());
         drop(open);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Audit of 13 Dec 2026: with the final cut asked for and no part handed over, later parts would each end a unit
+    /// mid-speech. The cut waits until the list can be read.
+    #[test]
+    fn a_session_whose_parts_list_cannot_be_read_gets_no_final_cut() {
+        let root = resume_root("close-out-unreadable");
+        let mut s = open_session(&root, "a");
+        std::fs::write(s.dir.join("parts.json"), "not json").unwrap();
+        let mut finished = 0;
+        close_out(&mut s, 5, |_, _| {}, |_| finished += 1);
+        assert_eq!((finished, s.finished), (0, false));
+        std::fs::write(s.dir.join("parts.json"), r#"{"version":1,"parts":[]}"#).unwrap();
+        close_out(&mut s, 5, |_, _| {}, |_| finished += 1);
+        assert_eq!((finished, s.finished), (1, true));
+        drop(s);
         let _ = std::fs::remove_dir_all(&root);
     }
 

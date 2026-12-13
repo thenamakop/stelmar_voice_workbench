@@ -35,6 +35,8 @@ pub struct Environment {
     /// Only the development and gate builds pass `WB_*` variables on (emulation needs them).
     pub scrub_env: bool,
     pub profile: Arc<dyn Fn() -> Option<ProfileView> + Send + Sync>,
+    /// Whether a recording is open now.
+    pub recording: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Session folders by session name, for the glossary, the language list and the lock log.
     pub contexts: SessionLookup,
 }
@@ -143,7 +145,7 @@ impl AppExecutor {
         }
         let gpu = claim.device == Device::Gpu;
         let fewer = self.threads_fewer.load(std::sync::atomic::Ordering::SeqCst);
-        let threads = unit_threads(profile, claim.device, fewer);
+        let threads = unit_threads(profile, claim.device, fewer, (self.env.recording)());
         let role = match claim.job.kind {
             wb_queue::store::JobKind::Night => "night",
             _ => "rolling",
@@ -176,11 +178,16 @@ impl AppExecutor {
 
 /// The processor threads of one unit: the configuration's less the scheduler's reduction, at least 1. A graphics
 /// engine takes at most 2 (it only feeds its decoder).
-pub(crate) fn unit_threads(profile: &ProfileView, device: Device, fewer: u32) -> u32 {
+pub(crate) fn unit_threads(
+    profile: &ProfileView,
+    device: Device,
+    fewer: u32,
+    recording: bool,
+) -> u32 {
     // A processor unit on a graphics-only setup is the fallback: it takes the processor's own threads.
     let base = match device {
         Device::Gpu => profile.cpu_threads,
-        Device::Cpu => profile.on_processor().cpu_threads,
+        Device::Cpu => profile.on_processor(recording).cpu_threads,
     };
     let threads = base.max(1).saturating_sub(fewer).max(1);
     if device == Device::Gpu {
@@ -568,6 +575,7 @@ mod tests {
                 engines: vec![],
                 scrub_env: false,
                 profile: Arc::new(move || Some(for_env.clone())),
+                recording: Arc::new(|| false),
                 contexts: Arc::new(|_| None),
             });
             let exec = Arc::new(CardFails {
