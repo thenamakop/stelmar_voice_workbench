@@ -50,7 +50,7 @@ test("Queue screen with a job the operator paused (screenshot)", async ({ page }
   const remote = watchRequests(page);
   await page.goto(`/e2e/index.html?${CAP}&queue=job-paused`);
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Queue" }).click();
-  await expect(page.getByText(/stays paused until you resume it/)).toBeVisible();
+  await expect(page.getByText(/stays paused until resumed/)).toBeVisible();
   await fontsReady(page);
   await page.screenshot({ path: `${SHOTS}/queue-job-paused.png` });
   expect(remote).toEqual([]);

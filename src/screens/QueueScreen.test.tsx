@@ -88,7 +88,7 @@ describe("Queue screen", () => {
         jobOf("2026-12-13/second-talk", { state: "paused", error: held }),
       ]),
     );
-    const line = /stays paused until you resume it, also after a restart/;
+    const line = /stays paused until resumed, also after a restart/;
     const first = await screen.findByRole("group", { name: "Job First Talk" });
     expect(within(first).getByText(line)).toBeTruthy();
     const second = screen.getByRole("group", { name: "Job Second Talk" });
