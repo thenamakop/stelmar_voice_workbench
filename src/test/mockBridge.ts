@@ -23,7 +23,7 @@ import type {
 import { planFor, profile, safeDefaults, withPair } from "./profiles";
 
 /** The queue the mock reports: none (no jobs), a busy day, an operator pause, or no queue at all. */
-export type MockQueue = "none" | "busy" | "paused" | "unavailable";
+export type MockQueue = "none" | "busy" | "paused" | "job-paused" | "unavailable";
 
 export type MockState = "idle" | "recording" | "input_lost" | "recovery";
 
@@ -352,6 +352,13 @@ export const QUEUE_JOBS: QueueJob[] = [
   }),
 ];
 
+/** A held or paused job has no unit running, on any device. */
+const stopped = (j: QueueJob): QueueJob => ({
+  ...j,
+  units_running: 0,
+  devices: j.devices.map((d) => ({ ...d, units_running: 0 })),
+});
+
 export function queueSnapshot(kind: MockQueue): QueueSnapshot {
   const scheduler = {
     profile_changes: [] as string[],
@@ -368,10 +375,16 @@ export function queueSnapshot(kind: MockQueue): QueueSnapshot {
   if (kind === "none") return { jobs: [], scheduler, ready_text: "Nothing is waiting to be transcribed" };
   if (kind === "paused")
     return {
-      jobs: QUEUE_JOBS.map((j) =>
-        j.state === "running" ? { ...j, state: "paused" as const, units_running: 0 } : j,
-      ),
+      // Pause All holds the scheduler and leaves each job's own state alone.
+      jobs: QUEUE_JOBS.map(stopped),
       scheduler: { ...scheduler, paused: "the operator paused the queue", operator_paused: true },
+      ready_text: "All transcripts ready by 19:40 IST",
+    };
+  // The operator paused one job; the queue itself is not held.
+  if (kind === "job-paused")
+    return {
+      jobs: QUEUE_JOBS.map((j) => (j.state === "running" ? { ...stopped(j), state: "paused" as const } : j)),
+      scheduler,
       ready_text: "All transcripts ready by 19:40 IST",
     };
   return { jobs: QUEUE_JOBS, scheduler, ready_text: "All transcripts ready by 19:40 IST" };

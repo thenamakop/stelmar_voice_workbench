@@ -35,6 +35,8 @@ pub struct Environment {
     /// Only the development and gate builds pass `WB_*` variables on (emulation needs them).
     pub scrub_env: bool,
     pub profile: Arc<dyn Fn() -> Option<ProfileView> + Send + Sync>,
+    /// Whether a recording is open now.
+    pub recording: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Session folders by session name, for the glossary, the language list and the lock log.
     pub contexts: SessionLookup,
 }
@@ -142,13 +144,8 @@ impl AppExecutor {
             return Err("the job has no model for any language".into());
         }
         let gpu = claim.device == Device::Gpu;
-        let base = profile.cpu_threads.max(1);
         let fewer = self.threads_fewer.load(std::sync::atomic::Ordering::SeqCst);
-        let mut threads = base.saturating_sub(fewer).max(1);
-        if gpu {
-            // A graphics engine needs few processor threads (its own decoder feed).
-            threads = threads.min(2);
-        }
+        let threads = unit_threads(profile, claim.device, fewer, (self.env.recording)());
         let role = match claim.job.kind {
             wb_queue::store::JobKind::Night => "night",
             _ => "rolling",
@@ -176,6 +173,52 @@ impl AppExecutor {
                 None
             },
         })
+    }
+}
+
+/// The processor threads of one unit: the configuration's less the scheduler's reduction, at least 1. A graphics
+/// engine takes at most 2 (it only feeds its decoder).
+pub(crate) fn unit_threads(
+    profile: &ProfileView,
+    device: Device,
+    fewer: u32,
+    recording: bool,
+) -> u32 {
+    // A processor unit on a graphics-only setup is the fallback: it takes the processor's own threads.
+    let base = match device {
+        Device::Gpu => profile.cpu_threads,
+        Device::Cpu => profile.on_processor(recording).cpu_threads,
+    };
+    let threads = base.max(1).saturating_sub(fewer).max(1);
+    if device == Device::Gpu {
+        threads.min(2)
+    } else {
+        threads
+    }
+}
+
+/// The speed the engine's silence limit is sized from: the slowest measured speed of the job's models on this kind of
+/// device, stretched when a processor unit runs on fewer threads than that speed was measured with (the fallback beside
+/// a recording: 2 of 23). Linear in the threads, which errs on the long side.
+pub(crate) fn watchdog_speed(
+    profile: &ProfileView,
+    models: &serde_json::Value,
+    device: Device,
+    threads: u32,
+) -> f64 {
+    let gpu = device == Device::Gpu;
+    let measured = models
+        .as_object()
+        .map(|m| {
+            m.values()
+                .filter_map(|v| v.as_str())
+                .map(|id| profile.rtf_for(id, gpu))
+                .fold(0.0, f64::max)
+        })
+        .unwrap_or(0.0);
+    match profile.processor_threads() {
+        Some(at) if !gpu && at > threads => measured * f64::from(at) / f64::from(threads.max(1)),
+        _ => measured,
     }
 }
 
@@ -292,18 +335,12 @@ impl UnitExecutor for AppExecutor {
         };
         // Watchdog: the engine reports every chunk; a chunk is at most 15 s of audio, so four times the time the
         // slowest measured speed of the job's models needs for one, never under 60 s (closes the row 105 (c) note).
-        let gpu = claim.device == Device::Gpu;
-        let rtf = claim
-            .job
-            .models_by_lang
-            .as_object()
-            .map(|m| {
-                m.values()
-                    .filter_map(|v| v.as_str())
-                    .map(|id| profile.rtf_for(id, gpu))
-                    .fold(0.0, f64::max)
-            })
-            .unwrap_or(0.0);
+        let rtf = watchdog_speed(
+            &profile,
+            &claim.job.models_by_lang,
+            claim.device,
+            ctx.threads,
+        );
         let policy = engine_policy(self.env.scrub_env, rtf);
         tracing::info!(
             unit = claim.unit.idx,
@@ -557,6 +594,7 @@ mod tests {
                 engines: vec![],
                 scrub_env: false,
                 profile: Arc::new(move || Some(for_env.clone())),
+                recording: Arc::new(|| false),
                 contexts: Arc::new(|_| None),
             });
             let exec = Arc::new(CardFails {
@@ -625,6 +663,12 @@ mod tests {
             let heard_units = lock(&heard.without_hinglish).clone();
             let cpu_models = lock(&exec.cpu_models).clone();
             manager.stop();
+            // Manual checks of 13 Dec 2026, finding 10: one event, one line.
+            let said = lock(&heard.lines)
+                .iter()
+                .filter(|l| l.contains("the rest of this run continues on the processor"))
+                .count();
+            assert_eq!(said, 1, "{:?}", lock(&heard.lines));
             (
                 profile,
                 units,

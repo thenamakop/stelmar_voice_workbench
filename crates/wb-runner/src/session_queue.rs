@@ -603,6 +603,9 @@ impl SessionQueue {
             return Ok(false);
         }
         self.set_paused(night.id, false, now_ms)?;
+        self.transcript
+            .store_mut()
+            .set_job_created(night.id, now_ms)?;
         Ok(true)
     }
 
@@ -722,6 +725,20 @@ impl SessionQueue {
         self.save_plan()
     }
 
+    /// A part closed and its pauses are known: adds it and cuts the units it allows. Returns how many.
+    pub fn plan_part(
+        &mut self,
+        job: i64,
+        part: u32,
+        start_ms: u64,
+        end_ms: u64,
+        sample_rate: u32,
+        pauses: &PartPauses,
+    ) -> Result<usize> {
+        self.add_part(part, start_ms, end_ms, sample_rate, pauses)?;
+        self.plan_units(job, false)
+    }
+
     /// The parts whose pauses are already known (a restart does not find them again).
     pub fn known_parts(&self) -> Vec<u32> {
         self.plan.parts.iter().map(|p| p.part).collect()
@@ -738,6 +755,9 @@ impl SessionQueue {
     /// Cuts the audio not yet covered by a unit into new units and adds them to `job`. Returns how many. With
     /// `finished` (Stop) the last unit ends at the end of the session and the plan is closed.
     pub fn plan_units(&mut self, job: i64, finished: bool) -> Result<usize> {
+        // A part that arrives after the final cut was asked for is planned as final.
+        // shortcut: each such part ends a unit at its own end, pause or not; the app hands over parts first.
+        let finished = finished || self.plan.finished;
         let existing = self.transcript.store().units(job)?;
         let from = existing.iter().map(|u| u.end_ms).max().unwrap_or(0);
         let next_idx = existing.iter().map(|u| u.idx + 1).max().unwrap_or(0);
@@ -1707,6 +1727,16 @@ mod tests {
             .unwrap();
         assert_eq!(again, night);
         assert!(q.resume_night_job(10).unwrap());
+        // The restart rule reads this as when the plan in force was made (14 Dec 2026).
+        assert_eq!(
+            q.jobs()
+                .unwrap()
+                .iter()
+                .find(|j| j.id == night)
+                .unwrap()
+                .created_ms,
+            10
+        );
         let c = q.claim(Device::Cpu, 11).unwrap().unwrap();
         assert_eq!(c.job.id, night);
         assert_eq!(c.unit.idx, 1, "the committed unit is not decoded again");

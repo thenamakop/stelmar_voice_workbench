@@ -240,7 +240,7 @@ pub fn basis_text(
             multi,
             multi_units,
             format!(
-                "provisional emu-low detection allowance (x{ROLLING_DETECTION_ALLOWANCE:.2} rolling, x{NIGHT_ALLOWANCE_GPU:.2} night on a graphics adapter, x{NIGHT_ALLOWANCE_CPU:.2} on a processor) until a unit of such a session finishes"
+                "provisional detection allowance (x{ROLLING_DETECTION_ALLOWANCE:.2} rolling, x{NIGHT_ALLOWANCE_GPU:.2} night on a graphics adapter, x{NIGHT_ALLOWANCE_CPU:.2} on a processor) until a unit of such a session finishes"
             ),
         ),
         part(
@@ -582,7 +582,8 @@ mod tests {
     fn the_basis_text_says_whether_the_allowance_or_a_measurement_is_in_use() {
         let first = basis_text(None, 0, None, 0);
         assert!(
-            first.contains("provisional emu-low detection allowance"),
+            // The operator reads this line: the Legion's emulation profile names mean nothing to them.
+            first.contains("provisional detection allowance") && !first.contains("emu-"),
             "{first}"
         );
         assert!(

@@ -16,6 +16,7 @@ struct Peak {
     /// A rolling-settings cell (the near-live stand-in cells are not what the queue runs).
     rolling: bool,
     gpu: bool,
+    threads: u32,
     peak_commit_bytes: u64,
     gpu_local_bytes: u64,
     engine_build: String,
@@ -102,6 +103,7 @@ impl ProfileView {
                 lang: m.lang.code().to_owned(),
                 rolling: m.mode == wb_capability::Mode::Rolling,
                 gpu: !matches!(m.config, DeviceConfig::Cpu),
+                threads: m.threads,
                 peak_commit_bytes: m.peak_commit_bytes,
                 gpu_local_bytes: m.gpu_local_bytes.unwrap_or(0),
                 engine_build: m.engine_build.clone(),
@@ -158,6 +160,7 @@ impl ProfileView {
             lang: lang.to_owned(),
             rolling: true,
             gpu,
+            threads: 0,
             peak_commit_bytes: 0,
             gpu_local_bytes: 0,
             engine_build: String::new(),
@@ -397,6 +400,28 @@ impl ProfileView {
                     .collect();
                 !cells.is_empty() && cells.iter().all(|r| *r > 0.0 && (!keeps_up || *r <= 1.0))
             })
+    }
+
+    /// The thread count the processor's speeds were measured with; none when no processor cell was measured.
+    pub fn processor_threads(&self) -> Option<u32> {
+        let measured = self.peaks.iter().filter(|p| !p.gpu && p.rolling);
+        measured.map(|p| p.threads).max().filter(|t| *t > 0)
+    }
+
+    /// What a graphics-only setup runs with once its graphics engine was given up on: the processor, with the thread
+    /// count its processor cells were measured with (not the graphics setup's one or two). While a recording is open it
+    /// keeps the setup's own count: the recorder safety test of a graphics setup never ran more beside the recorder
+    /// (audit of 13 Dec 2026). Other setups are unchanged.
+    pub fn on_processor(&self, recording: bool) -> ProfileView {
+        let mut v = self.clone();
+        if matches!(self.config, Some(DeviceConfig::Gpu { .. })) {
+            v.config = Some(DeviceConfig::Cpu);
+            v.gpu_index = None;
+            if let Some(threads) = self.processor_threads().filter(|_| !recording) {
+                v.cpu_threads = threads;
+            }
+        }
+        v
     }
 
     /// The profile a night redo of a session that fell back without the Hinglish model is planned with: the Hinglish model

@@ -562,11 +562,14 @@ export interface QueueSegment {
 }
 
 export const queueSnapshot = () => invoke<QueueSnapshot>("queue_snapshot");
-export const queuePause = (job: number | null) => invoke<void>("queue_pause", { job });
-export const queueResume = (job: number | null) => invoke<void>("queue_resume", { job });
-export const queueMoveUp = (job: number) => invoke<boolean>("queue_move_up", { job });
-export const queueChangeModel = (job: number, modelsByLang: Record<string, string>) =>
-  invoke<void>("queue_change_model", { job, modelsByLang });
+/** A job as the commands name it: numbers repeat in every session's database, so the session is part of the name. */
+export type JobRef = Pick<QueueJob, "session" | "id">;
+const jobRef = ({ session, id }: JobRef): JobRef => ({ session, id });
+export const queuePause = (job: JobRef | null) => invoke<void>("queue_pause", { job: job && jobRef(job) });
+export const queueResume = (job: JobRef | null) => invoke<void>("queue_resume", { job: job && jobRef(job) });
+export const queueMoveUp = (job: JobRef) => invoke<boolean>("queue_move_up", { job: jobRef(job) });
+export const queueChangeModel = (job: JobRef, modelsByLang: Record<string, string>) =>
+  invoke<void>("queue_change_model", { job: jobRef(job), modelsByLang });
 export const importSession = (source: string) => invoke<string>("import_session", { source });
 export const setLanguageLock = (lang: string | null, audioMs: number) =>
   invoke<void>("set_language_lock", { lang, audioMs });

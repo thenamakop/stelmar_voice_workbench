@@ -126,6 +126,8 @@ pub(crate) fn forward(
             );
             lock(snapshot).parts.push(p.clone());
         }
+        // The queue writes its own lines to `app.log` (`Core::push_log`): its notices are only for the screen.
+        Event::Notice(n) if n.source == "queue" => {}
         Event::Notice(n) => match n.level {
             NoticeLevel::Info => tracing::info!(source = n.source, "{}", n.message),
             NoticeLevel::Warning => tracing::warn!(source = n.source, "{}", n.message),

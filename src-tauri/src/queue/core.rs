@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wb_queue::sched::{Scheduler, Snapshot, Transition, Verdict, engine_memory_limit, start_gate};
 use wb_runner::gate::{Grant, StartGate, StartRequest, Wait};
+use wb_runner::manager::LogLevel;
 
 use super::profile::ProfileView;
 
@@ -84,12 +85,21 @@ impl Core {
     }
 
     pub fn push_log(&self, text: String) {
+        self.push_log_at(LogLevel::Info, text);
+    }
+
+    /// One queue line: in `app.log` once, at its level, and on the Queue screen.
+    pub fn push_log_at(&self, level: LogLevel, text: String) {
         #[cfg(feature = "gate-hooks")]
         super::gate_hooks::queue_log(&text);
         let at_ms = self.readings.now_ms();
         // The same line goes to `app.log` with the IST time it was written at (the Queue screen shows only the newest
         // lines, and a person checking the night reads this file, not a screenshot).
-        tracing::info!("{}", app_log_line(at_ms, &text));
+        match level {
+            LogLevel::Info => tracing::info!("{}", app_log_line(at_ms, &text)),
+            LogLevel::Warn => tracing::warn!("{}", app_log_line(at_ms, &text)),
+            LogLevel::Error => tracing::error!("{}", app_log_line(at_ms, &text)),
+        }
         let mut log = lock(&self.log);
         log.push(LogEntry { at_ms, text });
         // The app log keeps everything; the screen needs the recent lines.
@@ -496,7 +506,7 @@ mod tests {
         // The line reaches `tracing` (the app's one global subscriber writes `app.log`): a wiring guard, because a test
         // that captures the event needs a process of its own (see above).
         assert!(
-            include_str!("core.rs").contains("tracing::info!(\"{}\", app_log_line(at_ms, &text));"),
+            include_str!("core.rs").contains("tracing::info!(\"{}\", app_log_line(at_ms, &text)),"),
             "push_log must write app_log_line to tracing"
         );
     }

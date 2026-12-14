@@ -263,14 +263,11 @@ fn a_failing_graphics_engine_moves_the_rest_of_the_run_to_the_measured_processor
             .iter()
             .any(|l| l.contains("continues on the processor") && l.contains("cpu-model"))
     };
-    assert!(
-        said(&r.log.lines.lock().unwrap()),
-        "the Queue log says so: {:?}",
-        r.log.lines.lock().unwrap()
-    );
+    // Said once, as a problem: the app writes it to the log and shows the notice.
+    assert!(!said(&r.log.lines.lock().unwrap()));
     assert!(
         said(&r.log.problems.lock().unwrap()),
-        "the notice says so: {:?}",
+        "the log and the notice say so: {:?}",
         r.log.problems.lock().unwrap()
     );
     assert!(r.manager.gpu_abandoned());

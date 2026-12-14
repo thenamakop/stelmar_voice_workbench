@@ -167,7 +167,9 @@ export function useRecorder(notify: Notify): Recorder {
                   ? "Audio input"
                   : e.source === "engines"
                     ? "Speech engine"
-                    : "Recorder",
+                    : e.source === "queue"
+                      ? "Queue"
+                      : "Recorder",
             message: e.message,
           });
         }

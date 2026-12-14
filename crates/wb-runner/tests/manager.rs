@@ -564,3 +564,74 @@ fn a_unit_that_resumed_from_its_staged_file_says_nothing_about_speed() {
     assert_eq!(manager.speed_factor(true), None);
     manager.stop();
 }
+
+/// A session closed after a crash, or a restart right after Stop (manual checks of 13 Dec 2026): in either order of the
+/// final cut and the last part, the unit reaches the end of the session.
+#[test]
+fn the_last_part_is_cut_to_the_end_of_the_session_in_either_order() {
+    for finish_first in [false, true] {
+        let dir = temp(&format!("order-{finish_first}"));
+        let mut q = SessionQueue::open(&dir).unwrap();
+        let job = q
+            .ensure_rolling_job("hall-a", serde_json::json!({}), vec!["en".into()], 1)
+            .unwrap();
+        if finish_first {
+            q.plan_units(job, true).unwrap();
+        }
+        q.plan_part(job, 1, 0, 20_000, 48_000, &PartPauses::default())
+            .unwrap();
+        if !finish_first {
+            q.plan_units(job, true).unwrap();
+        }
+        let ends: Vec<u64> = q.units(job).unwrap().iter().map(|u| u.end_ms).collect();
+        assert_eq!(ends, [20_000], "finish first: {finish_first}");
+        drop(q);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Manual checks of 13 Dec 2026, finding 12: Pause All is offered with an empty queue, so what is planned while it is
+/// on, a night pass included, must wait for Resume All.
+#[test]
+fn a_night_pass_planned_while_the_queue_is_paused_waits_for_resume() {
+    let r = rig("night-paused", false);
+    plan_one_unit(&r);
+    let _slot = r
+        .manager
+        .start_slot(Slot {
+            name: "cpu".into(),
+            device: Device::Cpu,
+        })
+        .unwrap();
+    wait_until("the rolling job to finish", 10, || {
+        r.handle.queue.lock().unwrap().jobs().unwrap()[0].state == JobState::Done
+    });
+    r.gate.set_paused(Some("paused by the operator"));
+    let night = r
+        .handle
+        .queue
+        .lock()
+        .unwrap()
+        .create_night_job(
+            "hall-a",
+            serde_json::json!({"hi": "n"}),
+            vec!["hi".into()],
+            2,
+        )
+        .unwrap();
+    r.manager.poke();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        r.fake.runs.load(Ordering::SeqCst),
+        1,
+        "the night pass waits"
+    );
+    r.gate.set_paused(None);
+    r.manager.poke();
+    wait_until("the night job to finish", 10, || {
+        let jobs = r.handle.queue.lock().unwrap().jobs().unwrap();
+        jobs.iter()
+            .any(|j| j.id == night && j.state == JobState::Done)
+    });
+    r.manager.stop();
+}

@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { App } from "../App";
-import { bridge } from "../test/mockBridge";
+import { bridge, queueSnapshot } from "../test/mockBridge";
 import type { MockOptions } from "../test/mockBridge";
+import type { QueueJob, QueueSnapshot } from "../ipc";
 
 async function openQueue(opts: MockOptions) {
   mockIPC(bridge({ profile: true, capability: "tier-c-low", ...opts }));
@@ -12,12 +13,116 @@ async function openQueue(opts: MockOptions) {
   fireEvent.click(screen.getByRole("button", { name: "Queue" }));
 }
 
+/** The mock bridge with its own queue snapshot; every command is kept with its arguments. */
+async function openQueueWith(snapshot: QueueSnapshot) {
+  const sent: [string, unknown][] = [];
+  const ipc = bridge({ profile: true, capability: "tier-c-low" });
+  mockIPC((cmd, args) => {
+    sent.push([cmd, args]);
+    // A new object each time, as over the wire.
+    return cmd === "queue_snapshot" ? { ...snapshot } : ipc(cmd, args);
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Sessions" });
+  fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+  return sent;
+}
+
+/** The busy day's first job, as another session holding the same job number would report it. */
+function jobOf(session: string, over: Partial<QueueJob> = {}): QueueJob {
+  return { ...(queueSnapshot("busy").jobs[0] as QueueJob), id: 1, session, state: "running", ...over };
+}
+
+function snapshotOf(jobs: QueueJob[], scheduler: Partial<QueueSnapshot["scheduler"]> = {}): QueueSnapshot {
+  const base = queueSnapshot("busy");
+  return { ...base, jobs, scheduler: { ...base.scheduler, ...scheduler } };
+}
+
 describe("Queue screen", () => {
+  it("shows no job as running under Pause All, and brings them back with Resume All", async () => {
+    // As the app reports it: Pause All holds the scheduler and leaves each job's own state alone.
+    const snapshot = snapshotOf(
+      [jobOf("2026-12-13/first-talk"), jobOf("2026-12-13/second-talk", { state: "queued" })],
+      { paused: "paused by the operator", operator_paused: true },
+    );
+    await openQueueWith(snapshot);
+    const first = await screen.findByRole("group", { name: "Job First Talk" });
+    const second = screen.getByRole("group", { name: "Job Second Talk" });
+    // "Held", the Scheduler card's word: the card's own button still says Pause.
+    for (const card of [first, second]) expect(within(card).getByText("Held")).toBeTruthy();
+    expect(within(first).queryByText("Running")).toBeNull();
+    snapshot.scheduler = { ...snapshot.scheduler, paused: null, operator_paused: false };
+    fireEvent.click(screen.getByRole("button", { name: /Resume All/ }));
+    await waitFor(() => expect(within(first).getByText("Running")).toBeTruthy());
+    expect(within(second).getByText("Waiting")).toBeTruthy();
+  });
+
+  it("titles a notice from the queue as the queue's, not the recorder's", async () => {
+    let channel = 0;
+    const ipc = bridge({ profile: true, capability: "tier-c-low" });
+    mockIPC((cmd, args) => {
+      if (cmd === "subscribe_events") channel = (args as { onEvent: { id: number } }).onEvent.id;
+      return ipc(cmd, args);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Sessions" });
+    const message = "the graphics engine failed; the rest of this run continues on the processor";
+    const internals = (
+      window as unknown as { __TAURI_INTERNALS__: { runCallback: (id: number, data: unknown) => void } }
+    ).__TAURI_INTERNALS__;
+    internals.runCallback(channel, {
+      index: 0,
+      message: { kind: "notice", level: "warning", source: "queue", message },
+    });
+    const toast = (await screen.findByText(message)).parentElement as HTMLElement;
+    expect(within(toast).getByText("Queue")).toBeTruthy();
+    expect(within(toast).queryByText("Recorder")).toBeNull();
+  });
+
+  it("says that a job the operator paused stays paused until resumed", async () => {
+    const held = "held: another session started after the night pass was planned";
+    await openQueueWith(
+      snapshotOf([
+        // As stored after a restart too: the pause is the job's own state, with no note.
+        jobOf("2026-12-13/first-talk", { state: "paused", error: null }),
+        jobOf("2026-12-13/second-talk", { state: "paused", error: held }),
+      ]),
+    );
+    const line = /stays paused until resumed, also after a restart/;
+    const first = await screen.findByRole("group", { name: "Job First Talk" });
+    expect(within(first).getByText(line)).toBeTruthy();
+    const second = screen.getByRole("group", { name: "Job Second Talk" });
+    expect(within(second).queryByText(line)).toBeNull();
+    expect(within(second).getByText(held)).toBeTruthy();
+  });
+
+  it("names the session with the job number on every per-job command", async () => {
+    const sent = await openQueueWith(
+      snapshotOf([jobOf("2026-12-13/first-talk"), jobOf("2026-12-13/second-talk")]),
+    );
+    const card = await screen.findByRole("group", { name: "Job Second Talk" });
+    fireEvent.click(within(card).getByRole("button", { name: /Pause/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /Move Up/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /Change Model/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+    const second = { session: "2026-12-13/second-talk", id: 1 };
+    await waitFor(() => expect(sent.map(([c]) => c)).toContain("queue_change_model"));
+    for (const cmd of ["queue_pause", "queue_move_up", "queue_change_model"])
+      expect(sent.find(([c]) => c === cmd)?.[1]).toMatchObject({ job: second });
+  });
+
   it("says when nothing is queued", async () => {
     await openQueue({ queue: "none" });
     expect(await screen.findByText("No jobs")).toBeTruthy();
     expect(screen.getByText("Nothing is waiting to be transcribed")).toBeTruthy();
-    expect((screen.getByRole("button", { name: /Pause All/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("offers Pause All with nothing queued, to hold what comes later", async () => {
+    const calls: string[] = [];
+    await openQueue({ queue: "none", calls });
+    await screen.findByText("No jobs");
+    fireEvent.click(screen.getByRole("button", { name: /Pause All/ }));
+    await waitFor(() => expect(calls).toContain("queue_pause"));
   });
 
   it("shows a row for each job with its models, progress and the ready time", async () => {
