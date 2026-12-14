@@ -93,6 +93,32 @@ describe("otherDates", () => {
   });
 });
 
+describe("a recording made off its item's date", () => {
+  const rows = [
+    row({ dir: "rehearsal", programme_id: "a", date_ist: "2027-01-20" }),
+    // Item b is on Day 2; this was recorded on Day 1.
+    row({ dir: "early", programme_id: "b", date_ist: "2027-02-08" }),
+  ];
+
+  it("is on no programme row and in no day's Other sessions", () => {
+    for (const day of [
+      { date: "2027-02-08", day: "Day 1" },
+      { date: "2027-02-09", day: "Day 2" },
+    ]) {
+      const group = groupDay(ITEMS, rows, day);
+      expect(group.lines.flatMap((l) => l.recorded)).toEqual([]);
+      expect(group.other).toEqual([]);
+    }
+  });
+
+  it("is listed under its own date among the other dates, also when that is a programme day", () => {
+    expect(otherDates(ITEMS, rows).map((g) => [g.date, g.rows.map((r) => r.dir)])).toEqual([
+      ["2027-02-08", ["early"]],
+      ["2027-01-20", ["rehearsal"]],
+    ]);
+  });
+});
+
 describe("statusOf", () => {
   it("says Not Started with no recording and maps every state to a label", () => {
     expect(statusOf(undefined).label).toBe("Not Started");

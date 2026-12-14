@@ -277,7 +277,7 @@ describe("Sessions: what the folder holds", () => {
         }),
       ],
     });
-    fireEvent.click(await screen.findByRole("tab", { name: /Other dates/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Other Dates/ }));
     const text = document.body.textContent ?? "";
     expect(text.indexOf("Hall Dry Run")).toBeGreaterThan(-1);
     expect(text.indexOf("Hall Dry Run")).toBeLessThan(text.indexOf("Mic Test"));
@@ -289,10 +289,10 @@ describe("Sessions: what the folder holds", () => {
     expect(screen.queryByText("Urdu Poetry Hour")).toBeNull();
   });
 
-  it("has no Other dates tab while every recording is on a programme day", async () => {
+  it("has no Other Dates tab while every recording is on a programme day", async () => {
     mount({ sessions: [row({ title: "Hallway Chat" })] });
     expect(await screen.findByText("Hallway Chat")).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: /Other dates/ })).toBeNull();
+    expect(screen.queryByRole("tab", { name: /Other Dates/ })).toBeNull();
   });
 
   it("puts a recording whose date cannot be read under Date unknown, with no time", async () => {
@@ -301,9 +301,55 @@ describe("Sessions: what the folder holds", () => {
         row({ title: "damaged-folder", date_ist: "", opened_at: "", closed_at: null, state: "unknown" }),
       ],
     });
-    fireEvent.click(await screen.findByRole("tab", { name: /Other dates/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: /Other Dates/ }));
     expect(screen.getByText("Date unknown")).toBeTruthy();
     expect(screen.getByText("damaged-folder").parentElement?.textContent).not.toContain("IST");
+  });
+
+  it("does not let a rehearsal mark its programme row: it is listed under Other Dates only", async () => {
+    mount({
+      sessions: [
+        row({
+          programme_id: "d1-hindi",
+          title: "Hindi Panel rehearsal",
+          state: "transcribed",
+          date_ist: "2027-01-20",
+          opened_at: "2027-01-20T15:00:00+05:30",
+        }),
+      ],
+    });
+    const tab = await screen.findByRole("tab", { name: /Other Dates/ });
+    expect((await screen.findAllByText("Not Started")).length).toBe(2);
+    expect(screen.queryByText("Transcribed")).toBeNull();
+    expect(screen.queryByText("Hindi Panel rehearsal")).toBeNull();
+    fireEvent.click(tab);
+    expect(screen.getByText("Hindi Panel rehearsal")).toBeTruthy();
+    expect(screen.getByText("Transcribed")).toBeTruthy();
+  });
+
+  it("marks the programme row with the same recording made on the item's own date", async () => {
+    mount({ sessions: [row({ programme_id: "d1-hindi", title: "Hindi Panel", state: "transcribed" })] });
+    expect(await screen.findByText("Transcribed")).toBeTruthy();
+    expect(screen.getAllByText("Not Started")).toHaveLength(1);
+    expect(screen.queryByRole("tab", { name: /Other Dates/ })).toBeNull();
+  });
+
+  it("shows no mode for a folder whose session.json cannot be read", async () => {
+    mount({
+      sessions: [
+        row({
+          title: "damaged-folder",
+          date_ist: "",
+          opened_at: "",
+          closed_at: null,
+          expected_languages: [],
+          state: "unknown",
+        }),
+      ],
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: /Other Dates/ }));
+    expect(screen.getByText("damaged-folder")).toBeTruthy();
+    expect(screen.queryByText("Record + post-process")).toBeNull();
   });
 
   it("says so when the recordings folder is empty", async () => {

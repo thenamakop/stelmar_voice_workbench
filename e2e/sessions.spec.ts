@@ -45,7 +45,7 @@ test("Sessions screen with a mixed day (screenshot)", async ({ page }) => {
 test("Sessions screen: recordings from other dates have their own tab (screenshot)", async ({ page }) => {
   const remote = watchRequests(page);
   await page.goto(`/e2e/index.html?${CAP}&sessions=dates`);
-  await page.getByRole("tab", { name: /Other dates/ }).click();
+  await page.getByRole("tab", { name: /Other Dates/ }).click();
   await expect(page.getByText("Hall Dry Run", { exact: true })).toBeVisible();
   await expect(page.getByText("Microphone Test", { exact: true })).toBeVisible();
   await expect(page.getByText(/20 Jan.*2027/)).toBeVisible();

@@ -16,11 +16,12 @@ import { StartSessionDialog } from "./StartSessionDialog";
 
 // The STELMAR 2027 programme by day (docs/programme.json), each item with what the recordings folder holds for it:
 // a status, the mode and the languages it was recorded in, and a Start button that opens the Start Session dialog with
-// that item's title, hall and languages. Recordings made on any other date (tests, a rehearsal) get a tab of their own.
+// that item's title, hall and languages. A recording counts for its item only on the item's date; an item's recording
+// from any other date, and any other recording made off the programme's days, is under the "Other Dates" tab.
 
 const PROGRAMME = (programmeFile as { sessions: ProgrammeSession[] }).sessions;
 
-const OTHER_TAB = "Other dates";
+const OTHER_TAB = "Other Dates";
 
 /** "2027-02-08" -> "Mon 8 Feb" in IST, with the year where the date is outside the programme. */
 function dayLabel(date: string, withYear = false): string {
@@ -332,7 +333,8 @@ function RecordedLine({ row, indented = false }: { row: SessionRow; indented?: b
         </span>
       )}
       {row.expected_languages.length > 0 && <span style={{ flexShrink: 0 }}>{languagesOf(row)}</span>}
-      <span style={{ flexShrink: 0 }}>{MODE_LABEL[row.mode] ?? row.mode}</span>
+      {/* No opened_at: session.json could not be read, so the backend's mode is only its default. */}
+      {row.opened_at && <span style={{ flexShrink: 0 }}>{MODE_LABEL[row.mode] ?? row.mode}</span>}
       <span
         style={{ marginLeft: "auto", flexShrink: 0, display: "inline-flex", gap: 8, alignItems: "center" }}
       >
