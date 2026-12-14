@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRow } from "../ipc";
-import { groupDay, isRecordable, newestFirst, slotLabel, statusOf } from "./view";
+import { groupDay, isRecordable, newestFirst, otherDates, slotLabel, statusOf } from "./view";
 import type { ProgrammeSession } from "./view";
 
 // Tests for src/sessions/view.ts (new in Phase 6a, no earlier test file). The user's instruction: "build the Sessions
@@ -69,6 +69,27 @@ describe("groupDay", () => {
     const day2 = groupDay(ITEMS, rows, { date: "2027-02-09", day: "Day 2" });
     expect(day2.lines[0]?.recorded.map((r) => r.dir)).toEqual(["5"]);
     expect(day2.other).toEqual([]);
+  });
+});
+
+describe("otherDates", () => {
+  it("groups the recordings outside the programme days by date, newest first, undated last", () => {
+    const at = (dir: string, date: string, time: string, over: Partial<SessionRow> = {}) =>
+      row({ dir, date_ist: date, opened_at: `${date}T${time}:00+05:30`, ...over });
+    const rows = [
+      at("on-programme", "2027-02-09", "10:00"),
+      at("old", "2026-12-13", "09:00"),
+      at("am", "2027-01-20", "09:00"),
+      // Started from a programme row in a rehearsal: its date is what counts here.
+      at("pm", "2027-01-20", "15:00", { programme_id: "a" }),
+      row({ dir: "unreadable", date_ist: "", opened_at: "" }),
+      row({ dir: "not-a-date", date_ist: "imports", opened_at: "" }),
+    ];
+    expect(otherDates(ITEMS, rows).map((g) => [g.date, g.rows.map((r) => r.dir)])).toEqual([
+      ["2027-01-20", ["pm", "am"]],
+      ["2026-12-13", ["old"]],
+      ["", ["unreadable", "not-a-date"]],
+    ]);
   });
 });
 

@@ -258,6 +258,54 @@ describe("Sessions: what the folder holds", () => {
     expect(screen.getByText("Hallway Chat")).toBeTruthy();
   });
 
+  it("lists recordings from other dates under their own tab, newest first, with their status", async () => {
+    mount({
+      sessions: [
+        row({
+          dir: "a",
+          title: "Mic Test",
+          date_ist: "2026-12-13",
+          opened_at: "2026-12-13T09:00:00+05:30",
+          state: "recorded",
+        }),
+        row({
+          dir: "b",
+          title: "Hall Dry Run",
+          date_ist: "2027-01-20",
+          opened_at: "2027-01-20T15:00:00+05:30",
+          state: "transcribed",
+        }),
+      ],
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: /Other dates/ }));
+    const text = document.body.textContent ?? "";
+    expect(text.indexOf("Hall Dry Run")).toBeGreaterThan(-1);
+    expect(text.indexOf("Hall Dry Run")).toBeLessThan(text.indexOf("Mic Test"));
+    expect(screen.getByText(/20 Jan.*2027/)).toBeTruthy();
+    expect(screen.getByText(/13 Dec.*2026/)).toBeTruthy();
+    expect(screen.getByText("Transcribed")).toBeTruthy();
+    expect(screen.getByText("Recorded")).toBeTruthy();
+    // The programme's items are not on this tab.
+    expect(screen.queryByText("Urdu Poetry Hour")).toBeNull();
+  });
+
+  it("has no Other dates tab while every recording is on a programme day", async () => {
+    mount({ sessions: [row({ title: "Hallway Chat" })] });
+    expect(await screen.findByText("Hallway Chat")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: /Other dates/ })).toBeNull();
+  });
+
+  it("puts a recording whose date cannot be read under Date unknown, with no time", async () => {
+    mount({
+      sessions: [
+        row({ title: "damaged-folder", date_ist: "", opened_at: "", closed_at: null, state: "unknown" }),
+      ],
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: /Other dates/ }));
+    expect(screen.getByText("Date unknown")).toBeTruthy();
+    expect(screen.getByText("damaged-folder").parentElement?.textContent).not.toContain("IST");
+  });
+
   it("says so when the recordings folder is empty", async () => {
     mount({ sessions: [] });
     expect(await screen.findByText(/No recordings are in the recordings folder yet/)).toBeTruthy();

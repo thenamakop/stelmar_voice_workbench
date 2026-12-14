@@ -79,6 +79,28 @@ export function groupDay(
   return { lines, other };
 }
 
+export interface DateGroup {
+  /** "2026-12-13", or "" where the folder's date cannot be read. */
+  date: string;
+  rows: SessionRow[];
+}
+
+/** The recordings whose IST date is no programme day (tests, rehearsals) by date, newest first; undated ones last. */
+export function otherDates(items: ProgrammeSession[], rows: SessionRow[]): DateGroup[] {
+  const programme = new Set(items.map((i) => i.date));
+  const byDate = new Map<string, SessionRow[]>();
+  for (const row of rows) {
+    const day = row.date_ist;
+    if (programme.has(day)) continue;
+    // Anything that is not a date (an unreadable or renamed folder) must not reach the date formatting.
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) ? day : "";
+    byDate.set(date, [...(byDate.get(date) ?? []), row]);
+  }
+  return [...byDate]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([date, ofDate]) => ({ date, rows: newestFirst(ofDate) }));
+}
+
 /** A recording's status as the row's Badge shows it. */
 export function statusOf(row: SessionRow | undefined): { label: string; tone: BadgeTone; dot: boolean } {
   const state: SessionStateName | "not_started" = row ? row.state : "not_started";
