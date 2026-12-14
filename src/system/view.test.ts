@@ -76,6 +76,30 @@ describe("the speed test table", () => {
     expect(fallbacks()[0]?.devices).toMatch(/^cpu /);
   });
 
+  // The models labelled Fallback, with two Hindi models measured on the processor at these speeds.
+  const fallbackModels = (turbo: number, medium: number) => {
+    const cap = withPair(profile("tier-g"));
+    const cpu = cap.measurements.find((m) => m.model === "large-v3-turbo-q5_0" && m.config.kind === "cpu");
+    if (!cpu) throw new Error("the profile has no processor cell");
+    cpu.rtf = turbo;
+    cap.measurements.push({ ...cpu, model: "medium", rtf: medium });
+    return speedRows(cap)
+      .filter((r) => r.result?.label === "Fallback")
+      .map((r) => r.model);
+  };
+
+  it("labels no fallback when two Hindi models keep up on the processor", () => {
+    expect(fallbackModels(0.9, 0.8)).toEqual([]);
+  });
+
+  it("labels the one Hindi model that keeps up on the processor, also when graphics picked another", () => {
+    expect(fallbackModels(1.36, 0.8)).toEqual(["medium"]);
+  });
+
+  it("labels no fallback when no Hindi model keeps up on the processor", () => {
+    expect(fallbackModels(1.36, 1.2)).toEqual([]);
+  });
+
   it("labels RAM and graphics memory GiB in the hardware table, and disk space GB", () => {
     const cap = profile("tier-g");
     cap.hardware.disks = [{ role: "recordings", path: "D:\\Recordings", free_bytes: 388e9 }];

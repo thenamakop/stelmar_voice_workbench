@@ -189,16 +189,24 @@ describe("recording", () => {
 
 function mockCapability(
   name: string,
-  extra: { fingerprintChange?: string[]; calls?: string[]; probing?: { done: boolean } } = {},
+  extra: {
+    fingerprintChange?: string[];
+    calls?: string[];
+    probing?: { done: boolean };
+    checks?: unknown[];
+  } = {},
 ) {
-  mockIPC(
-    bridge({
-      capability: name,
-      calls: extra.calls,
-      fingerprintChange: extra.fingerprintChange,
-      probing: extra.probing,
-    }),
-  );
+  const answer = bridge({
+    capability: name,
+    calls: extra.calls,
+    fingerprintChange: extra.fingerprintChange,
+    probing: extra.probing,
+  });
+  mockIPC((cmd, payload) => {
+    // Which check was asked for (the bridge records command names only).
+    if (cmd === "run_system_check") extra.checks?.push(payload);
+    return answer(cmd, payload);
+  });
 }
 
 describe("the System screen with a saved profile", () => {
@@ -247,15 +255,15 @@ describe("the System screen with a saved profile", () => {
   });
 
   it("offers a Quick Check in the top bar when the profile no longer matches the machine", async () => {
-    const calls: string[] = [];
-    mockCapability("tier-c-low", { fingerprintChange: ["the graphics driver changed"], calls });
+    const checks: unknown[] = [];
+    mockCapability("tier-c-low", { fingerprintChange: ["the graphics driver changed"], checks });
     render(<App />);
     await screen.findByRole("heading", { name: "Sessions" });
     fireEvent.click(screen.getByRole("button", { name: "System" }));
     const quick = await screen.findByRole("button", { name: "Run Quick Check" });
     expect(screen.getByRole("button", { name: "Run Full Check" })).toBeTruthy();
     fireEvent.click(quick);
-    await waitFor(() => expect(calls).toContain("run_system_check"));
+    await waitFor(() => expect(checks).toEqual([{ full: false }]));
   });
 
   it("keeps only the Full Check in the top bar while the profile still fits", async () => {

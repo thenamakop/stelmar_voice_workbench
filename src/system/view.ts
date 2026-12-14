@@ -96,6 +96,18 @@ function keepsUpOnProcessor(cap: Capability, model: string): boolean {
   return cells.length > 0 && cells.every((m) => m.rtf > 0 && m.rtf <= 1);
 }
 
+/** The one model whose Hindi processor cells keep up, or null when none or several do. */
+function onlyHindiOnProcessor(cap: Capability): string | null {
+  const slowest = new Map<string, number>();
+  for (const m of cap.measurements) {
+    if (m.config.kind === "cpu" && m.lang === "hi" && m.mode === "rolling" && !m.detector) {
+      slowest.set(m.model, Math.max(slowest.get(m.model) ?? 0, m.rtf));
+    }
+  }
+  const [first, second] = [...slowest].filter(([, rtf]) => rtf > 0 && rtf <= 1);
+  return first && !second ? first[0] : null;
+}
+
 /** The engine's RAM and, apart, its graphics memory (an integrated adapter takes it out of the same RAM). */
 function memoryText(cap: Capability, m: CapMeasurement): string {
   // Spaces that do not break, so that a narrow cell wraps only after the dot, never inside a value.
@@ -118,6 +130,7 @@ export function speedRows(cap: Capability): SpeedRow[] {
   const d = cap.decision;
   const chosen = d.config?.config;
   const bars = d.bars;
+  const onlyHindi = onlyHindiOnProcessor(cap);
   return cap.measurements.map((m) => {
     const lang = d.languages[m.lang];
     const onChosen =
@@ -131,9 +144,10 @@ export function speedRows(cap: Capability): SpeedRow[] {
     const chosenHinglish =
       hindiOnHinglish && m.model === h.model && (m.detector ?? null) === (h.detector ?? null);
     // A graphics-only setup that gives up on its graphics engine moves jobs to the processor (executor.rs
-    // cpu_fallback): where the Hinglish model is too slow there, Hindi runs on the ranked pick's cell.
-    // shortcut: the profile has no manifest ranks, so only that row is labelled, and only when it keeps
-    // up; any other fallback model goes unlabelled until the backend sends the order.
+    // cpu_fallback): where the Hinglish model is too slow there, Hindi runs on the best-ranked model that
+    // keeps up on the processor, which need not be the graphics pick.
+    // shortcut: the profile has no manifest ranks, so a row is labelled only when one model keeps up and
+    // there is nothing to rank; name the backend's pick once the profile carries the order.
     const fallback =
       h.ok &&
       !!h.model &&
@@ -143,8 +157,8 @@ export function speedRows(cap: Capability): SpeedRow[] {
       m.lang === "hi" &&
       m.mode === "rolling" &&
       !m.live_standin &&
-      m.model === lang?.rolling?.model &&
-      m.rtf <= 1;
+      !m.detector &&
+      m.model === onlyHindi;
     let result: SpeedRow["result"] = null;
     if (m.live_standin) {
       result =
