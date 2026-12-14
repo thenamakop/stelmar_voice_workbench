@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use wb_protocol::SegmentEvent;
+use wb_queue::night::night_over;
 use wb_queue::order::OrderBuffer;
 use wb_queue::revision::Transcript;
 use wb_queue::sched;
@@ -587,9 +588,48 @@ impl SessionQueue {
         Ok(true)
     }
 
+    /// The reason a night job is parked with once its night has ended (08:00 IST).
+    pub const MISSED_NIGHT: &'static str = "no night pass: missed night";
+
+    /// A missed night is never carried into a later one (owner, 14 Dec 2026): a night job whose night has ended is
+    /// parked and the rolling transcript stays the default revision. A unit in flight is never stopped, so a job with
+    /// one is parked after it. True the one time it parks.
+    pub fn park_missed_night_job(&mut self, now_ms: u64) -> Result<bool> {
+        let Some(night) = self
+            .transcript
+            .store()
+            .jobs()?
+            .into_iter()
+            .find(|j| j.kind == JobKind::Night)
+        else {
+            return Ok(false);
+        };
+        let waiting = matches!(
+            night.state,
+            JobState::Queued | JobState::Running | JobState::Paused
+        );
+        if !waiting || !night_over(night.created_ms, now_ms) {
+            return Ok(false);
+        }
+        let in_flight = self
+            .transcript
+            .store()
+            .units(night.id)?
+            .iter()
+            .any(|u| u.state == UnitState::Running);
+        if in_flight {
+            return Ok(false);
+        }
+        self.park_job(night.id, Self::MISSED_NIGHT, now_ms)?;
+        Ok(true)
+    }
+
     /// The night job held by [`Self::hold_night_job`] goes on when the pass is planned again: its committed units
     /// are not decoded twice. True when a held night job was resumed.
     pub fn resume_night_job(&mut self, now_ms: u64) -> Result<bool> {
+        if self.park_missed_night_job(now_ms)? {
+            return Ok(false);
+        }
         let Some(night) = self
             .transcript
             .store()
@@ -621,6 +661,10 @@ impl SessionQueue {
             (JobState::Parked, false) => JobState::Queued,
             (s, _) => s,
         };
+        if next == JobState::Queued && j.kind == JobKind::Night && night_over(j.created_ms, now_ms)
+        {
+            return self.park_job(job, Self::MISSED_NIGHT, now_ms);
+        }
         if next != j.state {
             self.transcript
                 .store_mut()
@@ -740,6 +784,18 @@ impl SessionQueue {
     }
 
     /// The parts whose pauses are already known (a restart does not find them again).
+    /// The first part `parts.json` lists that the plan does not have yet. None also when there is no list to read:
+    /// the caller's word stands then.
+    fn first_missing_part(&self) -> Option<u32> {
+        let bytes = std::fs::read(self.dir.join("parts.json")).ok()?;
+        let list: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        list["parts"]
+            .as_array()?
+            .iter()
+            .filter_map(|p| u32::try_from(p["part"].as_u64()?).ok())
+            .find(|n| !self.plan.parts.iter().any(|p| p.part == *n))
+    }
+
     pub fn known_parts(&self) -> Vec<u32> {
         self.plan.parts.iter().map(|p| p.part).collect()
     }
@@ -755,15 +811,22 @@ impl SessionQueue {
     /// Cuts the audio not yet covered by a unit into new units and adds them to `job`. Returns how many. With
     /// `finished` (Stop) the last unit ends at the end of the session and the plan is closed.
     pub fn plan_units(&mut self, job: i64, finished: bool) -> Result<usize> {
-        // A part that arrives after the final cut was asked for is planned as final.
-        // shortcut: each such part ends a unit at its own end, pause or not; the app hands over parts first.
-        let finished = finished || self.plan.finished;
+        // Nothing at or after a part that is still missing is cut: a unit would end where the earlier part ends,
+        // pause or not, and the missing audio would lie behind the units already made. The final cut, asked for now
+        // or before, ends a unit at the session end only once no part is missing.
+        let closing = finished || self.plan.finished;
+        let missing = self.first_missing_part();
+        let finished = closing && missing.is_none();
+        let planned: Vec<&PartEntry> = self
+            .plan
+            .parts
+            .iter()
+            .filter(|p| missing.is_none_or(|m| p.part < m))
+            .collect();
         let existing = self.transcript.store().units(job)?;
         let from = existing.iter().map(|u| u.end_ms).max().unwrap_or(0);
         let next_idx = existing.iter().map(|u| u.idx + 1).max().unwrap_or(0);
-        let parts: Vec<Part> = self
-            .plan
-            .parts
+        let parts: Vec<Part> = planned
             .iter()
             .map(|p| Part {
                 start_ms: p.start_ms,
@@ -771,9 +834,7 @@ impl SessionQueue {
                 sample_rate: p.sample_rate,
             })
             .collect();
-        let mut pauses: Vec<Pause> = self
-            .plan
-            .parts
+        let mut pauses: Vec<Pause> = planned
             .iter()
             .flat_map(|p| {
                 p.pauses.iter().map(|(s, e)| Pause {
@@ -783,9 +844,7 @@ impl SessionQueue {
             })
             .collect();
         merge_pauses(&mut pauses);
-        let fallback: Vec<u64> = self
-            .plan
-            .parts
+        let fallback: Vec<u64> = planned
             .iter()
             .flat_map(|p| p.fallback.iter().copied())
             .collect();
@@ -807,7 +866,7 @@ impl SessionQueue {
                 s.seam.map(Seam::as_str),
             )?;
         }
-        if finished && !self.plan.finished {
+        if closing && !self.plan.finished {
             self.plan.finished = true;
             self.save_plan()?;
         }
@@ -852,6 +911,10 @@ impl SessionQueue {
         let Some((job, mut unit)) = self.best(device)? else {
             return Ok(None);
         };
+        // The app parks it on its next look; until then it gives no unit.
+        if job.kind == JobKind::Night && night_over(job.created_ms, now_ms) {
+            return Ok(None);
+        }
         self.transcript.store_mut().set_unit_state(
             job.id,
             unit.idx,
@@ -1032,7 +1095,7 @@ impl SessionQueue {
             return Ok(true);
         }
         // A night job copies its units whole; a rolling job is complete only after Stop closed the plan.
-        let closed = self.plan.finished;
+        let closed = self.plan.finished && self.first_missing_part().is_none();
         let units = self.transcript.store().units(job)?;
         if !closed || units.is_empty() || units.iter().any(|u| u.state != UnitState::Committed) {
             return Ok(false);
@@ -1674,6 +1737,160 @@ mod tests {
         );
         // The rolling transcript is still there.
         assert_eq!(q.transcript().store().segment_count("post-1").unwrap(), 2);
+    }
+
+    /// Three parts, listed in parts.json, with a one-second pause every five minutes and none where parts 1 and 2 end.
+    /// The `before` parts are planned, the final cut is asked for, then the `after` parts arrive. Whatever the order,
+    /// the units cover the session without a gap, end only inside pauses or at the session end, and the job is not
+    /// Done while a part is missing.
+    fn cut_three_parts(name: &str, before: &[u32], after: &[u32]) {
+        const SPANS: [(u64, u64); 3] = [(0, 610_000), (610_000, 1_215_000), (1_215_000, 1_500_000)];
+        let dir = temp(name);
+        std::fs::write(
+            dir.join("parts.json"),
+            r#"{"version":1,"parts":[{"part":1},{"part":2},{"part":3}]}"#,
+        )
+        .unwrap();
+        let pauses: Vec<(u64, u64)> = (1..5)
+            .map(|i| (i * 300_000 - 10_000, i * 300_000 - 9_000))
+            .collect();
+        let plan = |q: &mut SessionQueue, job: i64, part: u32| {
+            let (from, to) = SPANS[part as usize - 1];
+            let found = PartPauses {
+                pauses: pauses
+                    .iter()
+                    .filter(|(s, _)| (from..to).contains(s))
+                    .map(|&(start_ms, end_ms)| Pause { start_ms, end_ms })
+                    .collect(),
+                fallback: Vec::new(),
+            };
+            q.plan_part(job, part, from, to, 48_000, &found).unwrap();
+        };
+        let mut q = SessionQueue::open(&dir).unwrap();
+        let job = q
+            .ensure_rolling_job("s", serde_json::json!({"hi": "m"}), vec!["hi".into()], 1)
+            .unwrap();
+        for &part in before {
+            plan(&mut q, job, part);
+        }
+        q.plan_units(job, true).unwrap();
+        while let Some(c) = q.claim(Device::Cpu, 2).unwrap() {
+            stage(&c, &[]);
+            q.complete(&c, "t", 2).unwrap();
+        }
+        let done_early = q.jobs().unwrap()[0].state == JobState::Done;
+        for &part in after {
+            plan(&mut q, job, part);
+        }
+        let units: Vec<(u64, u64)> = q
+            .transcript
+            .store()
+            .units(job)
+            .unwrap()
+            .iter()
+            .map(|u| (u.start_ms, u.end_ms))
+            .collect();
+        let mut at = 0;
+        for &(start, end) in &units {
+            assert_eq!(start, at, "a gap in {units:?}");
+            at = end;
+            assert!(
+                end == 1_500_000 || pauses.iter().any(|(s, e)| (s..=e).contains(&&end)),
+                "a unit ends inside speech at {end}: {units:?}"
+            );
+        }
+        assert_eq!(
+            at, 1_500_000,
+            "the last part ends at the session end: {units:?}"
+        );
+        assert!(!done_early, "the job was done with parts still missing");
+    }
+
+    /// Owner, 14 Dec 2026: parts that arrive after the final cut end units only at speech pauses; only the session's
+    /// last part, by parts.json, ends at the session end. Part 2 here ends in the middle of speech.
+    #[test]
+    fn late_parts_after_the_final_cut_end_no_unit_inside_speech() {
+        cut_three_parts("late-parts", &[1], &[2, 3]);
+    }
+
+    /// Part 2's pause search failed and part 3's did not: the hole is not cut around, and part 2 is not skipped.
+    #[test]
+    fn a_missing_middle_part_is_not_cut_around() {
+        cut_three_parts("late-middle-part", &[1, 3], &[2]);
+    }
+
+    /// A night job made at epoch 0 has its 08:00 IST deadline at 02:30 UTC.
+    const NIGHT_OVER_MS: u64 = 9_000_000;
+
+    /// A session whose rolling job is done, with a two-unit night job made at epoch 3 ms.
+    fn queue_with_night_job(name: &str) -> (SessionQueue, i64, PathBuf) {
+        let (mut q, job, dir) = queue_with_units(name, 2);
+        for _ in 0..2 {
+            let c = q.claim(Device::Cpu, 1).unwrap().unwrap();
+            stage(&c, &[]);
+            q.complete(&c, "t", 2).unwrap();
+        }
+        q.add_part(1, 0, 20_000, 48_000, &no_pauses()).unwrap();
+        q.plan_units(job, true).unwrap();
+        let night = q
+            .create_night_job("s", serde_json::json!({"hi": "big"}), vec!["hi".into()], 3)
+            .unwrap();
+        (q, night, dir.clone())
+    }
+
+    fn state_of(q: &SessionQueue, id: i64) -> (JobState, Option<String>) {
+        let j = q.jobs().unwrap().into_iter().find(|j| j.id == id).unwrap();
+        (j.state, j.error)
+    }
+
+    /// Owner, 14 Dec 2026: a missed night is never carried into a later one, after a restart or otherwise.
+    #[test]
+    fn a_night_job_whose_night_has_ended_is_never_started_again() {
+        let (mut q, night, dir) = queue_with_night_job("night-missed");
+        let c = q.claim(Device::Cpu, NIGHT_OVER_MS - 1).unwrap().unwrap();
+        assert_eq!(c.job.id, night);
+        assert!(
+            !q.park_missed_night_job(NIGHT_OVER_MS).unwrap(),
+            "a unit in flight is never stopped"
+        );
+        stage(&c, &[]);
+        q.complete(&c, "t", NIGHT_OVER_MS + 1).unwrap();
+        assert!(
+            q.claim(Device::Cpu, NIGHT_OVER_MS + 2).unwrap().is_none(),
+            "no unit starts after the night has ended"
+        );
+        drop(q);
+        let mut q = SessionQueue::open(&dir).unwrap();
+        assert!(q.claim(Device::Cpu, NIGHT_OVER_MS + 3).unwrap().is_none());
+        assert!(q.park_missed_night_job(NIGHT_OVER_MS + 4).unwrap());
+        assert!(
+            !q.park_missed_night_job(NIGHT_OVER_MS + 5).unwrap(),
+            "said once"
+        );
+        let parked = (
+            JobState::Parked,
+            Some(SessionQueue::MISSED_NIGHT.to_owned()),
+        );
+        assert_eq!(state_of(&q, night), parked);
+        q.set_paused(night, false, NIGHT_OVER_MS + 6).unwrap();
+        assert_eq!(state_of(&q, night), parked, "Resume does not bring it back");
+    }
+
+    #[test]
+    fn a_held_or_paused_night_job_of_a_missed_night_is_not_resumed() {
+        let parked = (
+            JobState::Parked,
+            Some(SessionQueue::MISSED_NIGHT.to_owned()),
+        );
+        let (mut q, night, _dir) = queue_with_night_job("night-missed-held");
+        assert!(q.hold_night_job(4).unwrap());
+        assert!(!q.resume_night_job(NIGHT_OVER_MS).unwrap());
+        assert_eq!(state_of(&q, night), parked);
+
+        let (mut q, night, _dir) = queue_with_night_job("night-missed-paused");
+        q.set_paused(night, true, 4).unwrap();
+        q.set_paused(night, false, NIGHT_OVER_MS).unwrap();
+        assert_eq!(state_of(&q, night), parked);
     }
 
     #[test]

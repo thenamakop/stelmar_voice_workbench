@@ -479,10 +479,9 @@ mod tests {
 
     /// 28 Nov 2026: the scheduler's lines were kept in memory only, and the Queue screen shows the newest eight, so a person
     /// checking the night's switches had nothing to read afterwards. Every line is also written to `app.log`, stamped with the
-    /// IST time it was written at. The line is built by `app_log_line` and tested here without a `tracing` subscriber: the
-    /// first version of this test installed a thread-local subscriber, and with the other queue tests calling `push_log` on
-    /// their own threads it lost the second event in about 1 run of 60 (the callsite and level state of `tracing` are
-    /// shared by the whole test process; the app installs one global subscriber, so it cannot happen there).
+    /// IST time it was written at. The events are read from a subscriber installed for the whole test process, as the app
+    /// installs one: a thread-local subscriber lost events to the other tests' `push_log` calls in about 1 run of 60,
+    /// because `tracing` shares its callsite state across the process.
     #[test]
     fn every_queue_log_line_is_also_written_to_the_app_log_with_its_ist_time() {
         let fake = Fake::new(Some(tier_g()));
@@ -503,11 +502,60 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert!(log.iter().all(|l| l.at_ms == at_ms));
         assert!(log[1].text.starts_with("night job of S1"));
-        // The line reaches `tracing` (the app's one global subscriber writes `app.log`): a wiring guard, because a test
-        // that captures the event needs a process of its own (see above).
-        assert!(
-            include_str!("core.rs").contains("tracing::info!(\"{}\", app_log_line(at_ms, &text)),"),
-            "push_log must write app_log_line to tracing"
-        );
+        // The line reaches `tracing` (the app's one global subscriber writes `app.log`), each at its level.
+        let captured = app_log();
+        core.push_log_at(LogLevel::Warn, "wiring check: a warning".into());
+        core.push_log_at(LogLevel::Error, "wiring check: an error".into());
+        core.push_log("wiring check: information".into());
+        let text = captured.text();
+        for (level, line) in [
+            ("WARN", "wiring check: a warning"),
+            ("ERROR", "wiring check: an error"),
+            ("INFO", "wiring check: information"),
+        ] {
+            let written = app_log_line(at_ms, line);
+            assert!(
+                text.lines()
+                    .any(|l| l.contains(level) && l.contains(&written)),
+                "push_log must write {written:?} to tracing at {level}"
+            );
+        }
+    }
+
+    /// What the process-wide test subscriber has written, for every test that logs.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&lock(&self.0)).into_owned()
+        }
+    }
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            lock(&self.0).extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn app_log() -> Captured {
+        static APP_LOG: std::sync::OnceLock<Captured> = std::sync::OnceLock::new();
+        APP_LOG
+            .get_or_init(|| {
+                let captured = Captured::default();
+                let writer = captured.clone();
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone())
+                    .try_init()
+                    .expect("no other test installs a global subscriber");
+                captured
+            })
+            .clone()
     }
 }

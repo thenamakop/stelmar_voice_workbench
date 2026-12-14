@@ -293,6 +293,8 @@ pub struct Queue {
     executor: Arc<AppExecutor>,
     open: Arc<Mutex<Vec<OpenSession>>>,
     slots_started: AtomicBool,
+    /// Sessions whose night job was parked as missed and not yet said: one notice names them all.
+    missed_nights: Mutex<Vec<String>>,
     /// The night safety switch has said once that no Hinglish night job is left to send back (it says it once).
     night_switch_said: AtomicBool,
     feed: Arc<Feed>,
@@ -438,6 +440,12 @@ impl Queue {
             .ensure_rolling_job(&name, models_json(&models), languages.to_vec(), clock_ms())
             .map_err(|e| e.to_string())?;
         laps.lap("rolling job");
+        // Before the manager sees the session: a night job left from a night that has ended is never started again.
+        match queue.park_missed_night_job(clock_ms()) {
+            Ok(true) => plock(&self.missed_nights).push(name.clone()),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("queue: {name}: {e}"),
+        }
         // A night job held for a later session before the app was closed is still held: the hold is the job's own state.
         let night_held = queue.night_job_is_held().unwrap_or(false);
         let fell_back = !queue.fallback_units().is_empty();
@@ -739,6 +747,7 @@ pub fn init(app: &AppHandle, feed: Arc<Feed>, parts_rx: Receiver<PartRecord>) {
         executor,
         open,
         slots_started: AtomicBool::new(false),
+        missed_nights: Mutex::new(Vec::new()),
         night_switch_said: AtomicBool::new(false),
         feed,
         #[cfg(feature = "gate-hooks")]
@@ -770,6 +779,7 @@ pub fn init(app: &AppHandle, feed: Arc<Feed>, parts_rx: Receiver<PartRecord>) {
                 }
                 if last_night.elapsed() >= NIGHT_CHECK {
                     last_night = Instant::now();
+                    q.park_missed_nights();
                     q.night_step();
                     q.night_recheck();
                 }
@@ -946,8 +956,10 @@ fn night_need(
     handled: bool,
     uses_hinglish: bool,
     fell_back: bool,
+    night_over: bool,
 ) -> NightNeed {
-    if handled || !wants_night(night, held) {
+    // A session whose own night has ended gets no night job made in a later one (a job it has is parked elsewhere).
+    if handled || !wants_night(night, held) || (night.is_none() && night_over) {
         NightNeed::Nothing
     } else if !uses_hinglish || fell_back {
         NightNeed::Plan
@@ -1012,7 +1024,8 @@ struct Restart {
     unfinished: bool,
     /// A finished first pass with no night job, in the night that is still open.
     night_due: bool,
-    /// When a queued or running night job of the night that is still open was made.
+    /// When the night job of the night that is still open was made, if it is a plan in force: queued, running, or
+    /// paused by the operator (a job held for a new session is not).
     night_planned_ms: Option<u64>,
     closed_ms: Option<u64>,
 }
@@ -1039,7 +1052,14 @@ fn restart_state(dir: &Path, now_ms: u64) -> Option<Restart> {
     let this_night = closed_ms.is_some_and(|closed| closed > night_open_since);
     let night = jobs.iter().find(|j| j.kind == JobKind::Night);
     let night_planned_ms = night
-        .filter(|j| this_night && matches!(j.state, JobState::Queued | JobState::Running))
+        .filter(|j| {
+            let in_force = match j.state {
+                JobState::Queued | JobState::Running => true,
+                JobState::Paused => j.error.as_deref() != Some(SessionQueue::NIGHT_HELD_NOTE),
+                _ => false,
+            };
+            this_night && in_force
+        })
         .map(|j| j.created_ms);
     let night_due = this_night
         && night.is_none()
@@ -1075,6 +1095,37 @@ pub(crate) fn resume_closed_session(app: &AppHandle, dir: &str) {
 }
 
 impl Queue {
+    /// A night job still waiting when its night ends is parked and said once. Those parked when the app opened are
+    /// said here too, on the first night check, when the interface is listening.
+    fn park_missed_nights(&self) {
+        let now = clock_ms();
+        let mut names = std::mem::take(&mut *plock(&self.missed_nights));
+        for s in plock(&self.open).iter_mut() {
+            match plock(&s.handle.queue).park_missed_night_job(now) {
+                Ok(true) => {
+                    names.push(s.name.clone());
+                    s.night_cancelled = false;
+                }
+                Ok(false) => {}
+                Err(e) => tracing::warn!("queue: {}: {e}", s.name),
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        let text = format!(
+            "{}: {}; the rolling transcript stands",
+            names.join(", "),
+            SessionQueue::MISSED_NIGHT
+        );
+        self.core.push_log_at(LogLevel::Warn, text.clone());
+        let state = self.app.state::<AppState>();
+        let _ = state
+            .events
+            .send(Notice::event(NoticeLevel::Warning, "queue", text));
+        state.broadcast(serde_json::json!({ "kind": "queue_update" }));
+    }
+
     /// The night pass (decision D6): once every rolling job of the day is done, nothing is recording and the last
     /// session ended at least 30 minutes ago, each session with audio in a language that has a night model gets a
     /// `post-2` job, if the estimate for all of them fits before 08:00 IST. Otherwise the pass is skipped and the
@@ -1142,6 +1193,7 @@ impl Queue {
                         s.night_handled,
                         uses_hinglish,
                         redo,
+                        night::night_over(end, now),
                     ) {
                         NightNeed::Plan => {
                             if redo && !s.fell_back {
@@ -2599,13 +2651,15 @@ mod tests {
     }
 
     /// A night plan in force left the other session out on purpose (it did not fit before 08:00): a restart must not
-    /// plan it again on its own, ahead of the planned ones. Held night jobs are not a plan in force.
+    /// plan it again on its own, ahead of the planned ones. A job the operator paused is still that plan; a job held for
+    /// a new session is not.
     #[test]
     fn a_session_the_night_plan_left_out_is_not_planned_again_by_a_restart() {
         for (state, expected) in [
             (JobState::Queued, vec!["2027-02-08/a"]),
             (JobState::Running, vec!["2027-02-08/a"]),
-            (JobState::Paused, vec!["2027-02-08/a", "2027-02-08/c"]),
+            // The operator's pause leaves no note.
+            (JobState::Paused, vec!["2027-02-08/a"]),
         ] {
             let root = resume_root(&format!("night-left-out-{state:?}"));
             for name in ["a", "c"] {
@@ -2631,6 +2685,23 @@ mod tests {
     /// it was not left out of it (14 Dec 2026).
     #[test]
     fn a_session_closed_after_the_night_plan_was_made_is_not_taken_for_left_out() {
+        let held = resume_root("night-held-not-a-plan");
+        for name in ["a", "c"] {
+            let dir = held.join("2027-02-08").join(name);
+            session_folder(&dir, JobState::Done, Some(true));
+        }
+        let a = held.join("2027-02-08").join("a");
+        night_job(&a, JobState::Queued, ist_ms("2027-02-08T12:30:00"));
+        assert!(
+            SessionQueue::open_with_clock(&a, Arc::new(ist_text))
+                .unwrap()
+                .hold_night_job(1)
+                .unwrap()
+        );
+        let found = unfinished_sessions(&held, ist_ms("2027-02-09T02:00:00"));
+        assert_eq!(names(&found, &held), vec!["2027-02-08/a", "2027-02-08/c"]);
+        let _ = std::fs::remove_dir_all(&held);
+
         let root = resume_root("night-planned-before-close");
         for name in ["a", "c"] {
             session_folder(
@@ -2836,19 +2907,21 @@ mod tests {
         use NightNeed::{NotNeeded, Nothing, Plan};
         let held = Some(JobState::Paused);
         // (night job, held, handled, profile uses the Hinglish model, fell back) -> what night_step does
-        assert_eq!(night_need(held, true, false, true, false), NotNeeded);
+        assert_eq!(night_need(held, true, false, true, false, false), NotNeeded);
         // A session that fell back is redone with the Hinglish model at night; a profile without it plans the pass.
-        assert_eq!(night_need(held, true, false, true, true), Plan);
-        assert_eq!(night_need(held, true, false, false, false), Plan);
+        assert_eq!(night_need(held, true, false, true, true, false), Plan);
+        assert_eq!(night_need(held, true, false, false, false, false), Plan);
         // Nothing to close: already handled, not held, another state, or no night job (the Hinglish rolling pass is final).
-        assert_eq!(night_need(held, true, true, true, false), Nothing);
-        assert_eq!(night_need(held, false, false, true, false), Nothing);
+        assert_eq!(night_need(held, true, true, true, false, false), Nothing);
+        assert_eq!(night_need(held, false, false, true, false, false), Nothing);
         assert_eq!(
-            night_need(Some(JobState::Queued), false, false, true, false),
+            night_need(Some(JobState::Queued), false, false, true, false, false),
             Nothing
         );
-        assert_eq!(night_need(None, false, false, true, false), Nothing);
-        assert_eq!(night_need(None, false, false, false, false), Plan);
+        assert_eq!(night_need(None, false, false, true, false, false), Nothing);
+        assert_eq!(night_need(None, false, false, false, false, false), Plan);
+        // Its own night has ended: a session with no night job is not planned into a later one.
+        assert_eq!(night_need(None, false, false, false, false, true), Nothing);
     }
 
     #[test]
