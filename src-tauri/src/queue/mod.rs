@@ -2025,6 +2025,10 @@ pub(crate) fn resume_now(app: &AppHandle, job: Option<JobRef>) -> Result<(), Str
     match job {
         Some(job) => {
             q.with_job(&job, |s| s.set_paused(job.id, false, clock_ms()))?;
+            // The next tick hands the parts over again: one whose pause search failed is tried again.
+            for s in plock(&q.open).iter_mut().filter(|s| s.name == job.session) {
+                s.submitted.clear();
+            }
         }
         None => q.core.set_operator_paused(false),
     }

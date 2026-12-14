@@ -784,6 +784,22 @@ impl SessionQueue {
     }
 
     /// The parts whose pauses are already known (a restart does not find them again).
+    /// Whether the last part `parts.json` lists is in the plan. True when there is no list to read: the caller's word
+    /// stands then.
+    fn last_part_planned(&self) -> bool {
+        let last = std::fs::read(self.dir.join("parts.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| {
+                v["parts"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|p| p["part"].as_u64())
+                    .max()
+            });
+        last.is_none_or(|n| self.plan.parts.iter().any(|p| u64::from(p.part) == n))
+    }
+
     pub fn known_parts(&self) -> Vec<u32> {
         self.plan.parts.iter().map(|p| p.part).collect()
     }
@@ -799,9 +815,10 @@ impl SessionQueue {
     /// Cuts the audio not yet covered by a unit into new units and adds them to `job`. Returns how many. With
     /// `finished` (Stop) the last unit ends at the end of the session and the plan is closed.
     pub fn plan_units(&mut self, job: i64, finished: bool) -> Result<usize> {
-        // A part that arrives after the final cut was asked for is planned as final.
-        // shortcut: each such part ends a unit at its own end, pause or not; the app hands over parts first.
-        let finished = finished || self.plan.finished;
+        // The final cut was asked for, now or before. It ends a unit at the session end only once the session's last
+        // part is in the plan: until then a part that arrives late is cut at pauses, like any part while recording.
+        let closing = finished || self.plan.finished;
+        let finished = closing && self.last_part_planned();
         let existing = self.transcript.store().units(job)?;
         let from = existing.iter().map(|u| u.end_ms).max().unwrap_or(0);
         let next_idx = existing.iter().map(|u| u.idx + 1).max().unwrap_or(0);
@@ -851,7 +868,7 @@ impl SessionQueue {
                 s.seam.map(Seam::as_str),
             )?;
         }
-        if finished && !self.plan.finished {
+        if closing && !self.plan.finished {
             self.plan.finished = true;
             self.save_plan()?;
         }
@@ -1080,7 +1097,7 @@ impl SessionQueue {
             return Ok(true);
         }
         // A night job copies its units whole; a rolling job is complete only after Stop closed the plan.
-        let closed = self.plan.finished;
+        let closed = self.plan.finished && self.last_part_planned();
         let units = self.transcript.store().units(job)?;
         if !closed || units.is_empty() || units.iter().any(|u| u.state != UnitState::Committed) {
             return Ok(false);
@@ -1722,6 +1739,71 @@ mod tests {
         );
         // The rolling transcript is still there.
         assert_eq!(q.transcript().store().segment_count("post-1").unwrap(), 2);
+    }
+
+    /// Owner, 14 Dec 2026: parts that arrive after the final cut end units only at speech pauses; only the session's
+    /// last part, by parts.json, ends at the session end. Part 2 here ends in the middle of speech.
+    #[test]
+    fn late_parts_after_the_final_cut_end_no_unit_inside_speech() {
+        let dir = temp("late-parts");
+        std::fs::write(
+            dir.join("parts.json"),
+            r#"{"version":1,"parts":[{"part":1},{"part":2},{"part":3}]}"#,
+        )
+        .unwrap();
+        // A one-second pause every five minutes, and none where parts 1 and 2 end.
+        let pauses: Vec<(u64, u64)> = (1..5)
+            .map(|i| (i * 300_000 - 10_000, i * 300_000 - 9_000))
+            .collect();
+        let of = |from: u64, to: u64| PartPauses {
+            pauses: pauses
+                .iter()
+                .filter(|(s, _)| (from..to).contains(s))
+                .map(|&(start_ms, end_ms)| Pause { start_ms, end_ms })
+                .collect(),
+            fallback: Vec::new(),
+        };
+        let mut q = SessionQueue::open(&dir).unwrap();
+        let job = q
+            .ensure_rolling_job("s", serde_json::json!({"hi": "m"}), vec!["hi".into()], 1)
+            .unwrap();
+        q.plan_part(job, 1, 0, 610_000, 48_000, &of(0, 610_000))
+            .unwrap();
+        // The final cut is asked for while parts 2 and 3 are not there yet.
+        q.plan_units(job, true).unwrap();
+        while let Some(c) = q.claim(Device::Cpu, 2).unwrap() {
+            stage(&c, &[]);
+            q.complete(&c, "t", 2).unwrap();
+        }
+        let done_early = q.jobs().unwrap()[0].state == JobState::Done;
+        q.plan_part(job, 2, 610_000, 1_215_000, 48_000, &of(610_000, 1_215_000))
+            .unwrap();
+        q.plan_part(
+            job,
+            3,
+            1_215_000,
+            1_500_000,
+            48_000,
+            &of(1_215_000, 1_500_000),
+        )
+        .unwrap();
+        let ends: Vec<u64> = q
+            .transcript
+            .store()
+            .units(job)
+            .unwrap()
+            .iter()
+            .map(|u| u.end_ms)
+            .collect();
+        let (last, cuts) = ends.split_last().unwrap();
+        assert_eq!(*last, 1_500_000, "the last part ends at the session end");
+        for cut in cuts {
+            assert!(
+                pauses.iter().any(|(s, e)| (s..=e).contains(&cut)),
+                "a unit ends inside speech at {cut}: {ends:?}"
+            );
+        }
+        assert!(!done_early, "the job was done with parts still missing");
     }
 
     /// A night job made at epoch 0 has its 08:00 IST deadline at 02:30 UTC.
