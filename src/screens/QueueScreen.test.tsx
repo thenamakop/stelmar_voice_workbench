@@ -98,7 +98,7 @@ describe("Queue screen", () => {
     expect(within(second).queryByText(line)).toBeNull();
     expect(within(second).getByText(held)).toBeTruthy();
     // A night pass does not outlive its night, paused or not.
-    const dropped = /A night pass not run by 08:00 IST is dropped/;
+    const dropped = /A night pass not finished by 08:00 IST is dropped/;
     expect(within(first).queryByText(dropped)).toBeNull();
     expect(within(screen.getByRole("group", { name: "Job Third Talk" })).getByText(dropped)).toBeTruthy();
   });

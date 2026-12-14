@@ -157,7 +157,7 @@ function JobCard({
       {job.state === "paused" && !job.error && (
         <Note style={{ marginTop: 8 }}>
           Paused by the operator. It stays paused until resumed, also after a restart.
-          {job.kind === "night" ? " A night pass not run by 08:00 IST is dropped." : ""}
+          {job.kind === "night" ? " A night pass not finished by 08:00 IST is dropped." : ""}
         </Note>
       )}
       {job.error && (
