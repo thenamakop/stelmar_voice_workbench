@@ -1024,7 +1024,8 @@ struct Restart {
     unfinished: bool,
     /// A finished first pass with no night job, in the night that is still open.
     night_due: bool,
-    /// When a queued or running night job of the night that is still open was made.
+    /// When the night job of the night that is still open was made, if it is a plan in force: queued, running, or
+    /// paused by the operator (a job held for a new session is not).
     night_planned_ms: Option<u64>,
     closed_ms: Option<u64>,
 }
@@ -1051,7 +1052,14 @@ fn restart_state(dir: &Path, now_ms: u64) -> Option<Restart> {
     let this_night = closed_ms.is_some_and(|closed| closed > night_open_since);
     let night = jobs.iter().find(|j| j.kind == JobKind::Night);
     let night_planned_ms = night
-        .filter(|j| this_night && matches!(j.state, JobState::Queued | JobState::Running))
+        .filter(|j| {
+            let in_force = match j.state {
+                JobState::Queued | JobState::Running => true,
+                JobState::Paused => j.error.as_deref() != Some(SessionQueue::NIGHT_HELD_NOTE),
+                _ => false,
+            };
+            this_night && in_force
+        })
         .map(|j| j.created_ms);
     let night_due = this_night
         && night.is_none()
@@ -2643,13 +2651,15 @@ mod tests {
     }
 
     /// A night plan in force left the other session out on purpose (it did not fit before 08:00): a restart must not
-    /// plan it again on its own, ahead of the planned ones. Held night jobs are not a plan in force.
+    /// plan it again on its own, ahead of the planned ones. A job the operator paused is still that plan; a job held for
+    /// a new session is not.
     #[test]
     fn a_session_the_night_plan_left_out_is_not_planned_again_by_a_restart() {
         for (state, expected) in [
             (JobState::Queued, vec!["2027-02-08/a"]),
             (JobState::Running, vec!["2027-02-08/a"]),
-            (JobState::Paused, vec!["2027-02-08/a", "2027-02-08/c"]),
+            // The operator's pause leaves no note.
+            (JobState::Paused, vec!["2027-02-08/a"]),
         ] {
             let root = resume_root(&format!("night-left-out-{state:?}"));
             for name in ["a", "c"] {
@@ -2675,6 +2685,23 @@ mod tests {
     /// it was not left out of it (14 Dec 2026).
     #[test]
     fn a_session_closed_after_the_night_plan_was_made_is_not_taken_for_left_out() {
+        let held = resume_root("night-held-not-a-plan");
+        for name in ["a", "c"] {
+            let dir = held.join("2027-02-08").join(name);
+            session_folder(&dir, JobState::Done, Some(true));
+        }
+        let a = held.join("2027-02-08").join("a");
+        night_job(&a, JobState::Queued, ist_ms("2027-02-08T12:30:00"));
+        assert!(
+            SessionQueue::open_with_clock(&a, Arc::new(ist_text))
+                .unwrap()
+                .hold_night_job(1)
+                .unwrap()
+        );
+        let found = unfinished_sessions(&held, ist_ms("2027-02-09T02:00:00"));
+        assert_eq!(names(&found, &held), vec!["2027-02-08/a", "2027-02-08/c"]);
+        let _ = std::fs::remove_dir_all(&held);
+
         let root = resume_root("night-planned-before-close");
         for name in ["a", "c"] {
             session_folder(
