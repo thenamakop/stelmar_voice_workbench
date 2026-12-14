@@ -603,6 +603,9 @@ impl SessionQueue {
             return Ok(false);
         }
         self.set_paused(night.id, false, now_ms)?;
+        self.transcript
+            .store_mut()
+            .set_job_created(night.id, now_ms)?;
         Ok(true)
     }
 
@@ -1724,6 +1727,16 @@ mod tests {
             .unwrap();
         assert_eq!(again, night);
         assert!(q.resume_night_job(10).unwrap());
+        // The restart rule reads this as when the plan in force was made (14 Dec 2026).
+        assert_eq!(
+            q.jobs()
+                .unwrap()
+                .iter()
+                .find(|j| j.id == night)
+                .unwrap()
+                .created_ms,
+            10
+        );
         let c = q.claim(Device::Cpu, 11).unwrap().unwrap();
         assert_eq!(c.job.id, night);
         assert_eq!(c.unit.idx, 1, "the committed unit is not decoded again");

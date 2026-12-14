@@ -443,6 +443,15 @@ impl Store {
         Ok(out)
     }
 
+    /// A night job planned again counts as made now: after a restart, its time is when the plan in force was made.
+    pub fn set_job_created(&mut self, id: i64, now_ms: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE jobs SET created_ms = ?2 WHERE id = ?1",
+            params![id, db_ms(now_ms)],
+        )?;
+        Ok(())
+    }
+
     pub fn set_job_state(
         &mut self,
         id: i64,
