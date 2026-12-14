@@ -991,12 +991,15 @@ fn unfinished_sessions(root: &Path, now_ms: u64) -> Vec<(PathBuf, Vec<String>)> 
         .into_iter()
         .filter_map(|dir| restart_state(&dir, now_ms))
         .collect();
-    // While a night plan of this night is in force, a session without a night job was left out of it on purpose (it
-    // did not fit before 08:00): planned again on its own it would run ahead of the planned ones.
-    let planned = found.iter().any(|r| r.night_planned);
+    // While a night plan of this night is in force, a session that had closed when it was made and has no night job was
+    // left out of it on purpose (it did not fit before 08:00): planned again on its own it would run ahead of the
+    // planned ones. "Left out" is inferred from the other sessions' night jobs, not stored.
+    let planned = found.iter().filter_map(|r| r.night_planned_ms).max();
     found
         .into_iter()
-        .filter(|r| r.unfinished || (r.night_due && !planned))
+        .filter(|r| {
+            r.unfinished || (r.night_due && planned.is_none_or(|made| r.closed_ms > Some(made)))
+        })
         .map(|r| (r.dir, r.languages))
         .collect()
 }
@@ -1009,8 +1012,9 @@ struct Restart {
     unfinished: bool,
     /// A finished first pass with no night job, in the night that is still open.
     night_due: bool,
-    /// A queued or running night job of the night that is still open.
-    night_planned: bool,
+    /// When a queued or running night job of the night that is still open was made.
+    night_planned_ms: Option<u64>,
+    closed_ms: Option<u64>,
 }
 
 fn restart_state(dir: &Path, now_ms: u64) -> Option<Restart> {
@@ -1031,10 +1035,12 @@ fn restart_state(dir: &Path, now_ms: u64) -> Option<Restart> {
     // The night that is still open started at the last 08:00 IST (owner, 13 Dec 2026): a missed night is not carried
     // into the next one.
     let night_open_since = wb_queue::night::deadline_ms(now_ms).saturating_sub(wb_queue::DAY_MS);
-    let this_night = closed_at_ms(dir).is_some_and(|closed| closed > night_open_since);
+    let closed_ms = closed_at_ms(dir);
+    let this_night = closed_ms.is_some_and(|closed| closed > night_open_since);
     let night = jobs.iter().find(|j| j.kind == JobKind::Night);
-    let night_planned = this_night
-        && night.is_some_and(|j| matches!(j.state, JobState::Queued | JobState::Running));
+    let night_planned_ms = night
+        .filter(|j| this_night && matches!(j.state, JobState::Queued | JobState::Running))
+        .map(|j| j.created_ms);
     let night_due = this_night
         && night.is_none()
         && jobs
@@ -1050,7 +1056,8 @@ fn restart_state(dir: &Path, now_ms: u64) -> Option<Restart> {
         languages,
         unfinished,
         night_due,
-        night_planned,
+        night_planned_ms,
+        closed_ms,
     })
 }
 
@@ -2573,7 +2580,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    fn night_job(dir: &Path, state: JobState) {
+    fn night_job(dir: &Path, state: JobState, made_ms: u64) {
         let mut t = wb_queue::revision::Transcript::open(dir).unwrap();
         let job = t
             .store_mut()
@@ -2583,7 +2590,7 @@ mod tests {
                 models_by_lang: serde_json::json!({}),
                 languages: vec!["en".into(), "hi".into()],
                 revision: "post-2".into(),
-                created_ms: 0,
+                created_ms: made_ms,
             })
             .unwrap();
         if state != JobState::Queued {
@@ -2608,11 +2615,39 @@ mod tests {
                     Some(true),
                 );
             }
-            night_job(&root.join("2027-02-08").join("a"), state);
+            // Planned at 12:30, after both sessions closed.
+            night_job(
+                &root.join("2027-02-08").join("a"),
+                state,
+                ist_ms("2027-02-08T12:30:00"),
+            );
             let found = unfinished_sessions(&root, ist_ms("2027-02-09T02:00:00"));
             assert_eq!(names(&found, &root), expected, "{state:?}");
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    /// A night pass that has started keeps its job while a new session records. That session was never in the plan, so
+    /// it was not left out of it (14 Dec 2026).
+    #[test]
+    fn a_session_closed_after_the_night_plan_was_made_is_not_taken_for_left_out() {
+        let root = resume_root("night-planned-before-close");
+        for name in ["a", "c"] {
+            session_folder(
+                &root.join("2027-02-08").join(name),
+                JobState::Done,
+                Some(true),
+            );
+        }
+        // Made at 11:00; "c" closed at 12:00.
+        night_job(
+            &root.join("2027-02-08").join("a"),
+            JobState::Running,
+            ist_ms("2027-02-08T11:00:00"),
+        );
+        let found = unfinished_sessions(&root, ist_ms("2027-02-09T02:00:00"));
+        assert_eq!(names(&found, &root), vec!["2027-02-08/a", "2027-02-08/c"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn resume_root(name: &str) -> PathBuf {
