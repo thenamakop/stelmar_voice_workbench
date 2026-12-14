@@ -9,12 +9,16 @@
 // &queue=busy|paused|unavailable (the post-processing queue; default: empty);
 // &sessions=mixed|error (what list_sessions finds; default: an empty recordings folder);
 // &backup=diff|stopped|unset|missing (what backup_check answers; default: every file matches);
-// &engines=none (every speech engine renamed away: list_engines finds none).
+// &engines=none (every speech engine renamed away: list_engines finds none);
+// &probing=1 (the engines are still being probed until the test calls window.finishProbing());
+// &pair=1 (the profile's Hinglish model also has a pair cell, a detector in front of it).
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { BACKUP_DIFF, BACKUP_MATCH, BACKUP_STOPPED, MIXED_SESSIONS, bridge } from "./mockBridge";
 import type { MockQueue, MockState } from "./mockBridge";
 
 const params = new URLSearchParams(window.location.search);
+const probing = params.get("probing") === "1" ? { done: false } : undefined;
+if (probing) Object.assign(window, { finishProbing: () => (probing.done = true) });
 mockWindows("main");
 mockIPC(
   bridge({
@@ -26,6 +30,8 @@ mockIPC(
     fingerprintChange: params.get("fingerprint") === "changed" ? ["the graphics driver changed"] : undefined,
     queue: (params.get("queue") ?? "none") as MockQueue,
     engines: params.get("engines") === "none" ? "none" : "present",
+    probing,
+    pair: params.get("pair") === "1",
     sessions:
       params.get("sessions") === "mixed"
         ? MIXED_SESSIONS

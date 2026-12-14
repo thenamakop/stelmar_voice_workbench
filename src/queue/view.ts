@@ -73,7 +73,7 @@ export function percent(fraction: number): string {
 
 /** Binary gigabytes with one decimal, as the memory rules count them. */
 export function ramText(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
 /** Jobs that still have work: waiting, running, paused or parked (a parked job needs the operator). */
