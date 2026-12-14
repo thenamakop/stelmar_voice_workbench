@@ -2258,10 +2258,8 @@ mod tests {
         }
     }
 
-    /// Manual checks of 13 Dec 2026, finding 8: after the graphics engine was given up on, the units ran with the
-    /// graphics setup's 2 threads and the card still said Graphics.
-    #[test]
-    fn the_processor_fallback_takes_the_processor_setups_threads_and_says_processor() {
+    /// A graphics-only setup on 2 threads whose one processor cell was measured with 23 threads at 1.5 times real time.
+    fn graphics_only_profile() -> (ProfileView, String) {
         use wb_capability::{ConfigChoice, DeviceConfig, Lang, Mode};
         let mut cap = wb_capability::parse_capability(include_str!(
             "../../../crates/wb-capability/fixtures/tier-g.json"
@@ -2286,7 +2284,30 @@ mod tests {
             .measurements
             .retain(|m| m.config != DeviceConfig::Cpu);
         cap.profile.measurements.push(cell.clone());
-        let p = ProfileView::from_capability(&cap, vec![]);
+        (ProfileView::from_capability(&cap, vec![]), cell.model)
+    }
+
+    /// Owner, 14 Dec 2026: the silence limit was sized from the speed of 23 threads while the fallback beside a recording
+    /// decodes on 2, so a slow processor could be killed mid-chunk again and again.
+    #[test]
+    fn the_silence_limit_follows_the_threads_a_processor_unit_runs_on() {
+        let (p, model) = graphics_only_profile();
+        let models = serde_json::json!({ "en": model });
+        let limit = |device, threads| {
+            executor::watchdog_for(executor::watchdog_speed(&p, &models, device, threads)).as_secs()
+        };
+        // 4 x 15 s x 1.5 on the measured 23 threads; 23/2 as long on 2.
+        assert_eq!(limit(Device::Cpu, 23), 90);
+        assert_eq!(limit(Device::Cpu, 2), 1035);
+        // A graphics unit's threads do not decide its speed.
+        assert_eq!(limit(Device::Gpu, 1), limit(Device::Gpu, 2));
+    }
+
+    /// Manual checks of 13 Dec 2026, finding 8: after the graphics engine was given up on, the units ran with the
+    /// graphics setup's 2 threads and the card still said Graphics.
+    #[test]
+    fn the_processor_fallback_takes_the_processor_setups_threads_and_says_processor() {
+        let (p, model) = graphics_only_profile();
 
         assert_eq!(executor::unit_threads(&p, Device::Cpu, 0, false), 23);
         assert_eq!(executor::unit_threads(&p, Device::Cpu, 1, false), 22);
@@ -2300,7 +2321,7 @@ mod tests {
         let rows = job_devices(&fallback, 0, &[]);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].device.as_str(), rows[0].threads), ("cpu", 23));
-        let job = rolling_job(serde_json::json!({ "en": cell.model }), &["en"]);
+        let job = rolling_job(serde_json::json!({ "en": model }), &["en"]);
         let left = job_seconds_left(Some(&fallback), &job, 3_600_000, &Default::default(), None);
         assert!((left - 3600.0 * 1.5).abs() < 1e-6, "{left}");
     }

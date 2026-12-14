@@ -197,6 +197,31 @@ pub(crate) fn unit_threads(
     }
 }
 
+/// The speed the engine's silence limit is sized from: the slowest measured speed of the job's models on this kind of
+/// device, stretched when a processor unit runs on fewer threads than that speed was measured with (the fallback beside
+/// a recording: 2 of 23). Linear in the threads, which errs on the long side.
+pub(crate) fn watchdog_speed(
+    profile: &ProfileView,
+    models: &serde_json::Value,
+    device: Device,
+    threads: u32,
+) -> f64 {
+    let gpu = device == Device::Gpu;
+    let measured = models
+        .as_object()
+        .map(|m| {
+            m.values()
+                .filter_map(|v| v.as_str())
+                .map(|id| profile.rtf_for(id, gpu))
+                .fold(0.0, f64::max)
+        })
+        .unwrap_or(0.0);
+    match profile.processor_threads() {
+        Some(at) if !gpu && at > threads => measured * f64::from(at) / f64::from(threads.max(1)),
+        _ => measured,
+    }
+}
+
 impl UnitExecutor for AppExecutor {
     fn expected_memory(&self, claim: &Claim) -> (u64, u64) {
         let Some(profile) = (self.env.profile)() else {
@@ -310,18 +335,12 @@ impl UnitExecutor for AppExecutor {
         };
         // Watchdog: the engine reports every chunk; a chunk is at most 15 s of audio, so four times the time the
         // slowest measured speed of the job's models needs for one, never under 60 s (closes the row 105 (c) note).
-        let gpu = claim.device == Device::Gpu;
-        let rtf = claim
-            .job
-            .models_by_lang
-            .as_object()
-            .map(|m| {
-                m.values()
-                    .filter_map(|v| v.as_str())
-                    .map(|id| profile.rtf_for(id, gpu))
-                    .fold(0.0, f64::max)
-            })
-            .unwrap_or(0.0);
+        let rtf = watchdog_speed(
+            &profile,
+            &claim.job.models_by_lang,
+            claim.device,
+            ctx.threads,
+        );
         let policy = engine_policy(self.env.scrub_env, rtf);
         tracing::info!(
             unit = claim.unit.idx,

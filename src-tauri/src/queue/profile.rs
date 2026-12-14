@@ -402,6 +402,12 @@ impl ProfileView {
             })
     }
 
+    /// The thread count the processor's speeds were measured with; none when no processor cell was measured.
+    pub fn processor_threads(&self) -> Option<u32> {
+        let measured = self.peaks.iter().filter(|p| !p.gpu && p.rolling);
+        measured.map(|p| p.threads).max().filter(|t| *t > 0)
+    }
+
     /// What a graphics-only setup runs with once its graphics engine was given up on: the processor, with the thread
     /// count its processor cells were measured with (not the graphics setup's one or two). While a recording is open it
     /// keeps the setup's own count: the recorder safety test of a graphics setup never ran more beside the recorder
@@ -411,9 +417,7 @@ impl ProfileView {
         if matches!(self.config, Some(DeviceConfig::Gpu { .. })) {
             v.config = Some(DeviceConfig::Cpu);
             v.gpu_index = None;
-            let measured = self.peaks.iter().filter(|p| !p.gpu && p.rolling);
-            let threads = measured.map(|p| p.threads).max().filter(|t| *t > 0);
-            if let Some(threads) = threads.filter(|_| !recording) {
+            if let Some(threads) = self.processor_threads().filter(|_| !recording) {
                 v.cpu_threads = threads;
             }
         }
