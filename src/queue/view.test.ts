@@ -11,6 +11,7 @@ import {
   modelPairs,
   partProgress,
   rollingJob,
+  ramText,
   rowKind,
   sessionLabel,
   sessionName,
@@ -28,6 +29,12 @@ const part = (n: number): PartRecord => ({
   sha256: "0".repeat(64),
 });
 const running = QUEUE_JOBS[1] as QueueJob;
+
+describe("memory", () => {
+  it("labels free memory GiB, as it divides by 1024³", () => {
+    expect(ramText(3 * 1024 ** 3)).toBe("3.0 GiB");
+  });
+});
 
 describe("names", () => {
   it("turns a session folder into the title the operator knows", () => {

@@ -14,6 +14,7 @@ import {
   overrideOn,
   readyRows,
   savedCheckRows,
+  pairNote,
   speedRows,
   verdictLines,
 } from "../system/view";
@@ -133,6 +134,8 @@ export function SystemScreen({ capability, onContinue }: SystemScreenProps) {
   const decision = cap?.decision ?? null;
   const tier = decision?.tier ?? null;
   const blocked = running;
+  // The saved profile no longer fits this computer: a quick check is the way to a profile that does.
+  const stale = (view?.fingerprint_changes.length ?? 0) > 0;
 
   const toggle = (kind: OverrideKind, enabled: boolean) => {
     // Turning a safeguard off, or live captions on past the verdict, needs a confirmation that is logged.
@@ -179,6 +182,11 @@ export function SystemScreen({ capability, onContinue }: SystemScreenProps) {
             </Button>
           ) : (
             <>
+              {stale && (
+                <Button variant="secondary" iconLeft="refresh-cw" onClick={() => void capability.run(false)}>
+                  Run Quick Check
+                </Button>
+              )}
               <Button variant="secondary" iconLeft="refresh-cw" onClick={() => void capability.run(!!cap)}>
                 {cap ? "Run Full Check" : "Run Quick Check"}
               </Button>
@@ -361,7 +369,7 @@ export function SystemScreen({ capability, onContinue }: SystemScreenProps) {
             rows={
               cap && cap.measurements.length > 0
                 ? speedRows(cap).map((r) => [
-                    { content: r.model, mono: true },
+                    { content: <span style={{ whiteSpace: "nowrap" }}>{r.model}</span>, mono: true },
                     { content: r.role },
                     { content: r.devices, mono: true },
                     { content: r.speed, mono: true },
@@ -388,6 +396,9 @@ export function SystemScreen({ capability, onContinue }: SystemScreenProps) {
               {decision.bars.live_standin_rtf.toFixed(2)}×
               {cap?.emulated ? " (emulated bars: 25% headroom)" : ""}.
             </Note>
+          )}
+          {cap && pairNote(cap) && (
+            <Note style={{ marginTop: 6, fontSize: 12, color: "var(--text-muted)" }}>{pairNote(cap)}</Note>
           )}
         </Section>
         <EnginesSection registry={registry} />

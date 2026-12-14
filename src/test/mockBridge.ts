@@ -20,7 +20,7 @@ import type {
   SessionRow,
   Snapshot,
 } from "../ipc";
-import { planFor, profile, safeDefaults } from "./profiles";
+import { planFor, profile, safeDefaults, withPair } from "./profiles";
 
 /** The queue the mock reports: none (no jobs), a busy day, an operator pause, or no queue at all. */
 export type MockQueue = "none" | "busy" | "paused" | "job-paused" | "unavailable";
@@ -156,6 +156,13 @@ export interface MockOptions {
   capability?: string;
   /** The saved profile no longer matches this machine (fingerprint-change banner). */
   fingerprintChange?: string[];
+  /**
+   * The speech engines are still being probed until `done` is set to true. Like the app, the mock cannot
+   * compare the saved profile with this computer before that: `get_capability` shows it as it is.
+   */
+  probing?: { done: boolean };
+  /** The profile also has a pair cell, a Hinglish model with a detector in front (profiles.ts `withPair`). */
+  pair?: boolean;
   /** The system check is running right now. */
   checkRunning?: boolean;
   /** A partial check kept apart from the complete profile (a fixture name from src/test/profiles.ts). */
@@ -450,6 +457,7 @@ export function bridge(opts: MockOptions = {}) {
     : opts.profile === true
       ? profile("tier-c-low")
       : null;
+  if (cap && opts.pair) withPair(cap);
   const partialBase = opts.partialCapability ? profile(opts.partialCapability) : null;
   const partialCap: Capability | null = partialBase
     ? { ...partialBase, check: { ...partialBase.check, partial: true } }
@@ -477,12 +485,14 @@ export function bridge(opts: MockOptions = {}) {
     ...(cap ? [summary(cap, "main", true)] : []),
     ...(partialCap ? [summary(partialCap, "partial", false)] : []),
   ];
+  // Before the engines are probed the app has no fingerprint to compare: the saved profile is shown as it is.
+  const probed = () => !opts.probing || opts.probing.done;
   const view = () => ({
-    capability: inUse,
+    capability: probed() ? inUse : cap,
     saved_checks: savedChecks,
     error: null,
     running: opts.checkRunning ?? false,
-    fingerprint_changes: opts.fingerprintChange ?? [],
+    fingerprint_changes: probed() ? (opts.fingerprintChange ?? []) : [],
     fingerprint_id: cap ? "3F2A-91C7" : null,
     development: true,
   });
@@ -491,7 +501,8 @@ export function bridge(opts: MockOptions = {}) {
     opts.calls?.push(cmd);
     switch (cmd) {
       case "list_engines":
-        return opts.engines === "none" ? NO_ENGINES : REGISTRY;
+        if (opts.engines === "none") return NO_ENGINES;
+        return probed() ? REGISTRY : { ...REGISTRY, engines_done: false };
       case "recheck_registry":
         return undefined;
       case "has_capability_profile":

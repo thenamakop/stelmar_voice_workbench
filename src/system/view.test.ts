@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { profile, planFor } from "../test/profiles";
+import { profile, planFor, withPair } from "../test/profiles";
 import {
   aboutMinutes,
   checkTime,
@@ -7,6 +7,7 @@ import {
   hardwareRows,
   machineLabel,
   overrideOn,
+  pairNote,
   readyRows,
   savedCheckRows,
   transcriptionRows,
@@ -21,8 +22,8 @@ import {
 describe("formatting", () => {
   it("writes speeds, sizes and times the way the mockup does", () => {
     expect(times(0.734)).toBe("0.73×");
-    expect(gib(1.4 * 2 ** 30)).toBe("1.4 GB");
-    expect(gib(16 * 2 ** 30)).toBe("16 GB");
+    expect(gib(1.4 * 2 ** 30)).toBe("1.4 GiB");
+    expect(gib(16 * 2 ** 30)).toBe("16 GiB");
     expect(aboutMinutes(7.3)).toBe("about 7 min");
     expect(aboutMinutes(66.6)).toBe("about 1 h 7 min");
     expect(aboutMinutes(120)).toBe("about 2 h");
@@ -45,6 +46,80 @@ describe("the speed test table", () => {
     const rows = speedRows(profile("tier-c-mid-hybrid"));
     expect(rows.some((r) => /^cpu \d+$/.test(r.devices))).toBe(true);
     expect(rows.some((r) => /graphics/.test(r.devices))).toBe(true);
+  });
+
+  it("marks the Hinglish pair as chosen for English + Hindi and Hindi, not the ranked Hindi pick", () => {
+    const rows = speedRows(withPair(profile("tier-g")));
+    const chosen = rows.filter((r) => r.result?.label === "Chosen").map((r) => r.role);
+    expect(chosen).toContain("Rolling, English + Hindi (detector small-q5_0) and Hindi only");
+    // English-only sessions still run on the ranked English pick.
+    expect(chosen).toContain("Rolling, English");
+    const turbo = rows.find((r) => r.model === "large-v3-turbo-q5_0" && r.role === "Rolling, Hindi");
+    expect(turbo?.result).toBeNull();
+  });
+
+  it("marks the Hinglish model itself where it was chosen without a detector", () => {
+    const row = speedRows(profile("tier-g")).find((r) => r.model === "hinglish-q8_0");
+    expect(row?.result?.label).toBe("Chosen");
+    expect(row?.role).toBe("Rolling, English + Hindi and Hindi only");
+  });
+
+  it("labels the processor's Hindi pick as the fallback, never the graphics row", () => {
+    const cap = withPair(profile("tier-g"));
+    const cpu = cap.measurements.find((m) => m.model === "large-v3-turbo-q5_0" && m.config.kind === "cpu");
+    if (!cpu) throw new Error("the profile has no processor cell");
+    const fallbacks = () => speedRows(cap).filter((r) => r.result?.label === "Fallback");
+    // At the fixture's 1.36× it does not keep up: nothing is labelled.
+    expect(fallbacks()).toEqual([]);
+    cpu.rtf = 0.9;
+    expect(fallbacks().map((r) => r.role)).toEqual(["Rolling, Hindi, if the graphics engine fails"]);
+    expect(fallbacks()[0]?.devices).toMatch(/^cpu /);
+  });
+
+  // The models labelled Fallback, with two Hindi models measured on the processor at these speeds.
+  const fallbackModels = (turbo: number, medium: number) => {
+    const cap = withPair(profile("tier-g"));
+    const cpu = cap.measurements.find((m) => m.model === "large-v3-turbo-q5_0" && m.config.kind === "cpu");
+    if (!cpu) throw new Error("the profile has no processor cell");
+    cpu.rtf = turbo;
+    cap.measurements.push({ ...cpu, model: "medium", rtf: medium });
+    return speedRows(cap)
+      .filter((r) => r.result?.label === "Fallback")
+      .map((r) => r.model);
+  };
+
+  it("labels no fallback when two Hindi models keep up on the processor", () => {
+    expect(fallbackModels(0.9, 0.8)).toEqual([]);
+  });
+
+  it("labels the one Hindi model that keeps up on the processor, also when graphics picked another", () => {
+    expect(fallbackModels(1.36, 0.8)).toEqual(["medium"]);
+  });
+
+  it("labels no fallback when no Hindi model keeps up on the processor", () => {
+    expect(fallbackModels(1.36, 1.2)).toEqual([]);
+  });
+
+  it("labels RAM and graphics memory GiB in the hardware table, and disk space GB", () => {
+    const cap = profile("tier-g");
+    cap.hardware.disks = [{ role: "recordings", path: "D:\\Recordings", free_bytes: 388e9 }];
+    const [, memory, graphics, storage] = hardwareRows(cap);
+    expect(memory?.found).toMatch(/ GiB · .* GiB free/);
+    expect(graphics?.found).toMatch(/ GiB/);
+    expect(storage?.found).toMatch(/ GB free/);
+  });
+
+  it("shows RAM and graphics memory apart, in GiB, and says a pair's figures are added", () => {
+    const cap = withPair(profile("tier-g"));
+    const spaced = (text = "") => text.replace(/\s/g, " ");
+    const memory = speedRows(cap).pop()?.memory;
+    expect(spaced(memory)).toBe("4.5 GiB RAM · 3.1 GiB card");
+    // One ordinary space only, after the dot: that is the one place the cell may wrap.
+    expect(memory?.split(" ")).toHaveLength(2);
+    const shared = speedRows(profile("tier-c-low")).map((r) => spaced(r.memory));
+    expect(shared.some((text) => text.endsWith("GiB shared graphics"))).toBe(true);
+    expect(pairNote(cap)).toMatch(/measured separately/);
+    expect(pairNote(profile("tier-g"))).toBeNull();
   });
 });
 

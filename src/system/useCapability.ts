@@ -2,7 +2,13 @@
 // dialog and the top bar. The profile is read from the app (capability.json); the check runs in the app
 // process and reports progress as events.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { cancelSystemCheck, getCapability, runSystemCheck, setOverride as setOverrideCmd } from "../ipc";
+import {
+  cancelSystemCheck,
+  getCapability,
+  listEngines,
+  runSystemCheck,
+  setOverride as setOverrideCmd,
+} from "../ipc";
 import type { AppEvent, CapabilityView, CheckProgress, OverrideKind } from "../ipc";
 import type { Notify } from "../recording/useRecorder";
 
@@ -15,6 +21,10 @@ export interface CapabilityState {
   setOverride: (kind: OverrideKind, enabled: boolean, confirmed: boolean) => Promise<boolean>;
   refresh: () => Promise<void>;
 }
+
+/** How often, and how many times at most, the hook asks whether the engines have been probed. */
+const PROBE_POLL_MS = 1000;
+const PROBE_TRIES = 180;
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -48,24 +58,49 @@ export function useCapability(
 
   useEffect(() => {
     let off = false;
-    getCapability()
-      .then((v) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The app compares the saved profile with this computer only once the speech engines have been probed
+    // (the fingerprint needs them); before that it shows the profile as it is, with no changes. So when the
+    // engines were still being probed at the first read, read again as soon as they are done.
+    const probing = async () => {
+      try {
+        return !(await listEngines()).engines_done;
+      } catch {
+        return false; // the profile does not depend on the registry
+      }
+    };
+    const load = async () => {
+      // Asked first: "done" here means the read below already has the comparison.
+      let waiting = await probing();
+      try {
+        const v = await getCapability();
         if (off) return;
         setView(v);
         setRunning(v.running);
-      })
-      .catch((err: unknown) => {
+      } catch (err) {
         if (!off)
           notifyRef.current({
             tone: "danger",
             title: "Could not read the system check profile",
             message: message(err),
           });
-      });
+        return;
+      }
+      for (let tries = 0; waiting && tries < PROBE_TRIES; tries++) {
+        await new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, PROBE_POLL_MS);
+        });
+        if (off) return;
+        waiting = await probing();
+        if (!waiting && !off) await refresh();
+      }
+    };
+    void load();
     return () => {
       off = true;
+      if (timer) clearTimeout(timer);
     };
-  }, []);
+  }, [refresh]);
 
   useEffect(
     () =>
