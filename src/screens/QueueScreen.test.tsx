@@ -51,6 +51,8 @@ describe("Queue screen", () => {
     // "Held", the Scheduler card's word: the card's own button still says Pause.
     for (const card of [first, second]) expect(within(card).getByText("Held")).toBeTruthy();
     expect(within(first).queryByText("Running")).toBeNull();
+    // Nor does the status bar count one, though both jobs keep their own state.
+    expect(screen.getByText("Queue: 2 jobs · paused")).toBeTruthy();
     snapshot.scheduler = { ...snapshot.scheduler, paused: null, operator_paused: false };
     fireEvent.click(screen.getByRole("button", { name: /Resume All/ }));
     await waitFor(() => expect(within(first).getByText("Running")).toBeTruthy());
@@ -123,11 +125,11 @@ describe("Queue screen", () => {
   });
 
   it("offers Pause All with nothing queued, to hold what comes later", async () => {
-    const calls: string[] = [];
-    await openQueue({ queue: "none", calls });
+    const sent = await openQueueWith(snapshotOf([]));
     await screen.findByText("No jobs");
     fireEvent.click(screen.getByRole("button", { name: /Pause All/ }));
-    await waitFor(() => expect(calls).toContain("queue_pause"));
+    // No job named: the hold is on the queue, so it covers jobs made later.
+    await waitFor(() => expect(sent).toContainEqual(["queue_pause", { job: null }]));
   });
 
   it("shows a row for each job with its models, progress and the ready time", async () => {
