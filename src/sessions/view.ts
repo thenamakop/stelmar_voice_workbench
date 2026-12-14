@@ -51,7 +51,7 @@ export function newestFirst(rows: SessionRow[]): SessionRow[] {
 
 export interface ProgrammeLine {
   item: ProgrammeSession;
-  /** Recordings made for this item, newest first. A parallel item has one per hall. */
+  /** Recordings made for this item on its own date, newest first. A parallel item has one per hall. */
   recorded: SessionRow[];
 }
 
@@ -71,12 +71,41 @@ export function groupDay(
   const known = new Set(items.map((i) => i.id));
   const lines = ofDay.map((item) => ({
     item,
-    recorded: newestFirst(rows.filter((r) => r.programme_id === item.id)),
+    // A rehearsal or a test started from this row must not mark it: only the item's own date counts.
+    recorded: newestFirst(rows.filter((r) => r.programme_id === item.id && r.date_ist === item.date)),
   }));
   const other = newestFirst(
     rows.filter((r) => r.date_ist === day.date && (!r.programme_id || !known.has(r.programme_id))),
   );
   return { lines, other };
+}
+
+export interface DateGroup {
+  /** "2026-12-13", or "" where the folder's date cannot be read. */
+  date: string;
+  rows: SessionRow[];
+}
+
+/**
+ * The recordings no programme day shows (tests, rehearsals), by date, newest first; undated ones last. That is every
+ * recording of an item made off the item's date, even on another programme day, and the rest made on no programme day.
+ */
+export function otherDates(items: ProgrammeSession[], rows: SessionRow[]): DateGroup[] {
+  const programme = new Set(items.map((i) => i.date));
+  const dateOf = new Map(items.map((i) => [i.id, i.date]));
+  const byDate = new Map<string, SessionRow[]>();
+  for (const row of rows) {
+    const day = row.date_ist;
+    const scheduled = row.programme_id ? dateOf.get(row.programme_id) : undefined;
+    // Shown on its programme row, or under that day's "Other sessions".
+    if (scheduled ? scheduled === day : programme.has(day)) continue;
+    // Anything that is not a date (an unreadable or renamed folder) must not reach the date formatting.
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) ? day : "";
+    byDate.set(date, [...(byDate.get(date) ?? []), row]);
+  }
+  return [...byDate]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([date, ofDate]) => ({ date, rows: newestFirst(ofDate) }));
 }
 
 /** A recording's status as the row's Badge shows it. */

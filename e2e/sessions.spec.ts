@@ -42,6 +42,22 @@ test("Sessions screen with a mixed day (screenshot)", async ({ page }) => {
   expect(remote).toEqual([]);
 });
 
+test("Sessions screen: recordings from other dates have their own tab (screenshot)", async ({ page }) => {
+  const remote = watchRequests(page);
+  await page.goto(`/e2e/index.html?${CAP}&sessions=dates`);
+  await page.getByRole("tab", { name: /Other Dates/ }).click();
+  await expect(page.getByText("Hall Dry Run", { exact: true })).toBeVisible();
+  await expect(page.getByText("Microphone Test", { exact: true })).toBeVisible();
+  await expect(page.getByText(/20 Jan.*2027/)).toBeVisible();
+  await expect(page.getByText(/13 Dec.*2026/)).toBeVisible();
+  await expect(page.getByText("Date unknown", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Start recording:/ })).toHaveCount(0);
+  await fontsReady(page);
+  // Finished, not mid-way: the tab underline moves with a transition.
+  await page.screenshot({ path: `${SHOTS}/sessions-other-dates.png`, animations: "disabled" });
+  expect(remote).toEqual([]);
+});
+
 test("Sessions screen with an empty recordings folder (screenshot)", async ({ page }) => {
   await page.goto(`/e2e/index.html?${CAP}`);
   await expect(page.getByText(/No recordings are in the recordings folder yet/)).toBeVisible();

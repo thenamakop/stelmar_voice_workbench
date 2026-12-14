@@ -7,7 +7,7 @@ import type { QueueState } from "../queue/useQueue";
 import type { Recorder } from "../recording/useRecorder";
 import { useStartSession } from "../recording/useStartSession";
 import type { StartTarget } from "../recording/useStartSession";
-import { clockOf, groupDay, isRecordable, slotLabel, statusOf } from "../sessions/view";
+import { clockOf, groupDay, isRecordable, otherDates, slotLabel, statusOf } from "../sessions/view";
 import type { ProgrammeLine, ProgrammeSession } from "../sessions/view";
 import { useSessionList } from "../sessions/useSessionList";
 import { MainWithSide, Note, Overline, PageHead } from "../shell/layout";
@@ -16,16 +16,21 @@ import { StartSessionDialog } from "./StartSessionDialog";
 
 // The STELMAR 2027 programme by day (docs/programme.json), each item with what the recordings folder holds for it:
 // a status, the mode and the languages it was recorded in, and a Start button that opens the Start Session dialog with
-// that item's title, hall and languages.
+// that item's title, hall and languages. A recording counts for its item only on the item's date; an item's recording
+// from any other date, and any other recording made off the programme's days, is under the "Other Dates" tab.
 
 const PROGRAMME = (programmeFile as { sessions: ProgrammeSession[] }).sessions;
 
-/** "2027-02-08" -> "Mon 8 Feb" in IST. */
-function dayLabel(date: string): string {
-  return new Intl.DateTimeFormat("en-IN", {
+const OTHER_TAB = "Other Dates";
+
+/** "2027-02-08" -> "Mon 8 Feb" in IST, with the year where the date is outside the programme. */
+function dayLabel(date: string, withYear = false): string {
+  // en-IN puts a second comma before the year ("Wed, 20 Jan, 2027").
+  return new Intl.DateTimeFormat(withYear ? "en-GB" : "en-IN", {
     weekday: "short",
     day: "numeric",
     month: "short",
+    year: withYear ? "numeric" : undefined,
     timeZone: "Asia/Kolkata",
   }).format(new Date(`${date}T12:00:00+05:30`));
 }
@@ -84,6 +89,20 @@ export function SessionsScreen({
     () => (current ? groupDay(programme, rows ?? [], { date: current.date, day: current.value }) : null),
     [programme, rows, current],
   );
+  const others = useMemo(() => otherDates(programme, rows ?? []), [programme, rows]);
+  const otherCount = others.reduce((n, g) => n + g.rows.length, 0);
+  const showOther = day === OTHER_TAB && otherCount > 0;
+  const tabs =
+    otherCount === 0
+      ? days
+      : [
+          ...days,
+          {
+            value: OTHER_TAB,
+            label: OTHER_TAB,
+            meta: `${otherCount} recording${otherCount === 1 ? "" : "s"}`,
+          },
+        ];
 
   const open = (item: ProgrammeSession) => {
     const target: StartTarget = {
@@ -110,7 +129,7 @@ export function SessionsScreen({
         }
       />
       <MainWithSide>
-        <Tabs size="lg" value={day} onChange={setDay} items={days} />
+        <Tabs size="lg" value={showOther ? OTHER_TAB : current?.value} onChange={setDay} items={tabs} />
         {error && (
           <div role="alert" style={{ marginTop: 16, display: "flex", gap: 12, alignItems: "center" }}>
             <Note>The recordings folder could not be read.</Note>
@@ -124,27 +143,30 @@ export function SessionsScreen({
             No recordings are in the recordings folder yet. Start a session from a row below.
           </Note>
         )}
-        <div style={{ borderTop: "var(--border-w) solid var(--ink-900)", marginTop: 20, maxWidth: 960 }}>
-          {group?.lines.map((line) => (
-            <Line
-              key={line.item.id}
-              line={line}
-              loaded={rows !== null}
-              failed={error !== null}
-              recording={recording}
-              onStart={() => open(line.item)}
+        {showOther ? (
+          others.map((g) => (
+            <RecordedList
+              key={g.date}
+              title={g.date ? dayLabel(g.date, true) : "Date unknown"}
+              rows={g.rows}
             />
-          ))}
-        </div>
-        {group && group.other.length > 0 && (
-          <div style={{ marginTop: 28, maxWidth: 960 }}>
-            <Overline>Other sessions</Overline>
-            <div style={{ borderTop: "var(--border-w) solid var(--ink-900)", marginTop: 10 }}>
-              {group.other.map((r) => (
-                <RecordedLine key={r.dir} row={r} />
+          ))
+        ) : (
+          <>
+            <div style={{ borderTop: "var(--border-w) solid var(--ink-900)", marginTop: 20, maxWidth: 960 }}>
+              {group?.lines.map((line) => (
+                <Line
+                  key={line.item.id}
+                  line={line}
+                  loaded={rows !== null}
+                  failed={error !== null}
+                  recording={recording}
+                  onStart={() => open(line.item)}
+                />
               ))}
             </div>
-          </div>
+            {group && group.other.length > 0 && <RecordedList title="Other sessions" rows={group.other} />}
+          </>
         )}
       </MainWithSide>
       <StartSessionDialog key={start.serial} {...start.dialogProps} />
@@ -260,6 +282,20 @@ function Line({
   );
 }
 
+/** A headed list of recordings that have no programme row of their own. */
+function RecordedList({ title, rows }: { title: string; rows: SessionRow[] }) {
+  return (
+    <div style={{ marginTop: 28, maxWidth: 960 }}>
+      <Overline>{title}</Overline>
+      <div style={{ borderTop: "var(--border-w) solid var(--ink-900)", marginTop: 10 }}>
+        {rows.map((r) => (
+          <RecordedLine key={r.dir} row={r} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** One recording: its hall and times, the languages and mode it was started with, and its status. */
 function RecordedLine({ row, indented = false }: { row: SessionRow; indented?: boolean }) {
   const status = statusOf(row);
@@ -290,12 +326,15 @@ function RecordedLine({ row, indented = false }: { row: SessionRow; indented?: b
         {row.title}
       </span>
       {row.hall && <span style={{ flexShrink: 0 }}>{row.hall}</span>}
-      <span style={{ flexShrink: 0, fontFamily: "var(--font-mono)", fontSize: 13 }}>
-        {clockOf(row.opened_at)}
-        {row.closed_at ? `–${clockOf(row.closed_at)}` : ""} IST
-      </span>
-      <span style={{ flexShrink: 0 }}>{languagesOf(row)}</span>
-      <span style={{ flexShrink: 0 }}>{MODE_LABEL[row.mode] ?? row.mode}</span>
+      {row.opened_at && (
+        <span style={{ flexShrink: 0, fontFamily: "var(--font-mono)", fontSize: 13 }}>
+          {clockOf(row.opened_at)}
+          {row.closed_at ? `–${clockOf(row.closed_at)}` : ""} IST
+        </span>
+      )}
+      {row.expected_languages.length > 0 && <span style={{ flexShrink: 0 }}>{languagesOf(row)}</span>}
+      {/* No opened_at: session.json could not be read, so the backend's mode is only its default. */}
+      {row.opened_at && <span style={{ flexShrink: 0 }}>{MODE_LABEL[row.mode] ?? row.mode}</span>}
       <span
         style={{ marginLeft: "auto", flexShrink: 0, display: "inline-flex", gap: 8, alignItems: "center" }}
       >

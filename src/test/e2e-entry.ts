@@ -7,7 +7,8 @@
 // &partial=<fixture name> (a partial check kept apart from the complete profile);
 // &check=running (a system check is running right now);
 // &queue=busy|paused|unavailable (the post-processing queue; default: empty);
-// &sessions=mixed|error (what list_sessions finds; default: an empty recordings folder);
+// &sessions=mixed|dates|error (what list_sessions finds; dates: mixed plus recordings outside the programme days;
+// default: an empty recordings folder);
 // &backup=diff|stopped|unset|missing (what backup_check answers; default: every file matches);
 // &engines=none (every speech engine renamed away: list_engines finds none);
 // &probing=1 (the engines are still being probed until the test calls window.finishProbing());
@@ -15,6 +16,32 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { BACKUP_DIFF, BACKUP_MATCH, BACKUP_STOPPED, MIXED_SESSIONS, bridge } from "./mockBridge";
 import type { MockQueue, MockState } from "./mockBridge";
+
+/** Rehearsals before the event, and one folder whose session.json cannot be read. */
+const OTHER_DATES = (
+  [
+    ["Microphone Test", "2026-12-13", "09:15", "recorded", null],
+    ["Hall Dry Run", "2027-01-20", "15:00", "transcribed", "Auditorium"],
+    ["Hall Dry Run, second take", "2027-01-20", "16:30", "interrupted", "Auditorium"],
+    ["damaged-folder", "", "", "unknown", null],
+  ] as const
+).flatMap(([title, date, time, state, hall]) =>
+  MIXED_SESSIONS.slice(0, 1).map((base) => ({
+    ...base,
+    dir: title,
+    name: title,
+    programme_id: null,
+    title,
+    hall,
+    date_ist: date,
+    opened_at: date && `${date}T${time}:00+05:30`,
+    closed_at: null,
+    state,
+    night: null,
+    // An unreadable session.json gives the backend nothing to fill these from.
+    ...(state === "unknown" && { expected_languages: [], script: null }),
+  })),
+);
 
 const params = new URLSearchParams(window.location.search);
 const probing = params.get("probing") === "1" ? { done: false } : undefined;
@@ -35,9 +62,11 @@ mockIPC(
     sessions:
       params.get("sessions") === "mixed"
         ? MIXED_SESSIONS
-        : params.get("sessions") === "error"
-          ? new Error("the recordings folder could not be opened")
-          : [],
+        : params.get("sessions") === "dates"
+          ? [...MIXED_SESSIONS, ...OTHER_DATES]
+          : params.get("sessions") === "error"
+            ? new Error("the recordings folder could not be opened")
+            : [],
     backup:
       {
         diff: BACKUP_DIFF,
