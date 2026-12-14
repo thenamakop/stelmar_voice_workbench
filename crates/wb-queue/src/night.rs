@@ -65,6 +65,11 @@ pub enum Plan {
     Skip(SkipReason),
 }
 
+/// The night that work made at `made_ms` belongs to has ended: its 08:00 IST deadline has passed.
+pub fn night_over(made_ms: u64, now_ms: u64) -> bool {
+    deadline_ms(made_ms) <= now_ms
+}
+
 /// The next 08:00 IST after `now_ms` (an epoch time in ms).
 pub fn deadline_ms(now_ms: u64) -> u64 {
     let local = now_ms + IST_OFFSET_MS;

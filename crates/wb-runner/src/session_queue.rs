@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use wb_protocol::SegmentEvent;
+use wb_queue::night::night_over;
 use wb_queue::order::OrderBuffer;
 use wb_queue::revision::Transcript;
 use wb_queue::sched;
@@ -587,9 +588,48 @@ impl SessionQueue {
         Ok(true)
     }
 
+    /// The reason a night job is parked with once its night has ended (08:00 IST).
+    pub const MISSED_NIGHT: &'static str = "no night pass: missed night";
+
+    /// A missed night is never carried into a later one (owner, 14 Dec 2026): a night job whose night has ended is
+    /// parked and the rolling transcript stays the default revision. A unit in flight is never stopped, so a job with
+    /// one is parked after it. True the one time it parks.
+    pub fn park_missed_night_job(&mut self, now_ms: u64) -> Result<bool> {
+        let Some(night) = self
+            .transcript
+            .store()
+            .jobs()?
+            .into_iter()
+            .find(|j| j.kind == JobKind::Night)
+        else {
+            return Ok(false);
+        };
+        let waiting = matches!(
+            night.state,
+            JobState::Queued | JobState::Running | JobState::Paused
+        );
+        if !waiting || !night_over(night.created_ms, now_ms) {
+            return Ok(false);
+        }
+        let in_flight = self
+            .transcript
+            .store()
+            .units(night.id)?
+            .iter()
+            .any(|u| u.state == UnitState::Running);
+        if in_flight {
+            return Ok(false);
+        }
+        self.park_job(night.id, Self::MISSED_NIGHT, now_ms)?;
+        Ok(true)
+    }
+
     /// The night job held by [`Self::hold_night_job`] goes on when the pass is planned again: its committed units
     /// are not decoded twice. True when a held night job was resumed.
     pub fn resume_night_job(&mut self, now_ms: u64) -> Result<bool> {
+        if self.park_missed_night_job(now_ms)? {
+            return Ok(false);
+        }
         let Some(night) = self
             .transcript
             .store()
@@ -621,6 +661,10 @@ impl SessionQueue {
             (JobState::Parked, false) => JobState::Queued,
             (s, _) => s,
         };
+        if next == JobState::Queued && j.kind == JobKind::Night && night_over(j.created_ms, now_ms)
+        {
+            return self.park_job(job, Self::MISSED_NIGHT, now_ms);
+        }
         if next != j.state {
             self.transcript
                 .store_mut()
@@ -852,6 +896,10 @@ impl SessionQueue {
         let Some((job, mut unit)) = self.best(device)? else {
             return Ok(None);
         };
+        // The app parks it on its next look; until then it gives no unit.
+        if job.kind == JobKind::Night && night_over(job.created_ms, now_ms) {
+            return Ok(None);
+        }
         self.transcript.store_mut().set_unit_state(
             job.id,
             unit.idx,
@@ -1674,6 +1722,80 @@ mod tests {
         );
         // The rolling transcript is still there.
         assert_eq!(q.transcript().store().segment_count("post-1").unwrap(), 2);
+    }
+
+    /// A night job made at epoch 0 has its 08:00 IST deadline at 02:30 UTC.
+    const NIGHT_OVER_MS: u64 = 9_000_000;
+
+    /// A session whose rolling job is done, with a two-unit night job made at epoch 3 ms.
+    fn queue_with_night_job(name: &str) -> (SessionQueue, i64, PathBuf) {
+        let (mut q, job, dir) = queue_with_units(name, 2);
+        for _ in 0..2 {
+            let c = q.claim(Device::Cpu, 1).unwrap().unwrap();
+            stage(&c, &[]);
+            q.complete(&c, "t", 2).unwrap();
+        }
+        q.add_part(1, 0, 20_000, 48_000, &no_pauses()).unwrap();
+        q.plan_units(job, true).unwrap();
+        let night = q
+            .create_night_job("s", serde_json::json!({"hi": "big"}), vec!["hi".into()], 3)
+            .unwrap();
+        (q, night, dir.clone())
+    }
+
+    fn state_of(q: &SessionQueue, id: i64) -> (JobState, Option<String>) {
+        let j = q.jobs().unwrap().into_iter().find(|j| j.id == id).unwrap();
+        (j.state, j.error)
+    }
+
+    /// Owner, 14 Dec 2026: a missed night is never carried into a later one, after a restart or otherwise.
+    #[test]
+    fn a_night_job_whose_night_has_ended_is_never_started_again() {
+        let (mut q, night, dir) = queue_with_night_job("night-missed");
+        let c = q.claim(Device::Cpu, NIGHT_OVER_MS - 1).unwrap().unwrap();
+        assert_eq!(c.job.id, night);
+        assert!(
+            !q.park_missed_night_job(NIGHT_OVER_MS).unwrap(),
+            "a unit in flight is never stopped"
+        );
+        stage(&c, &[]);
+        q.complete(&c, "t", NIGHT_OVER_MS + 1).unwrap();
+        assert!(
+            q.claim(Device::Cpu, NIGHT_OVER_MS + 2).unwrap().is_none(),
+            "no unit starts after the night has ended"
+        );
+        drop(q);
+        let mut q = SessionQueue::open(&dir).unwrap();
+        assert!(q.claim(Device::Cpu, NIGHT_OVER_MS + 3).unwrap().is_none());
+        assert!(q.park_missed_night_job(NIGHT_OVER_MS + 4).unwrap());
+        assert!(
+            !q.park_missed_night_job(NIGHT_OVER_MS + 5).unwrap(),
+            "said once"
+        );
+        let parked = (
+            JobState::Parked,
+            Some(SessionQueue::MISSED_NIGHT.to_owned()),
+        );
+        assert_eq!(state_of(&q, night), parked);
+        q.set_paused(night, false, NIGHT_OVER_MS + 6).unwrap();
+        assert_eq!(state_of(&q, night), parked, "Resume does not bring it back");
+    }
+
+    #[test]
+    fn a_held_or_paused_night_job_of_a_missed_night_is_not_resumed() {
+        let parked = (
+            JobState::Parked,
+            Some(SessionQueue::MISSED_NIGHT.to_owned()),
+        );
+        let (mut q, night, _dir) = queue_with_night_job("night-missed-held");
+        assert!(q.hold_night_job(4).unwrap());
+        assert!(!q.resume_night_job(NIGHT_OVER_MS).unwrap());
+        assert_eq!(state_of(&q, night), parked);
+
+        let (mut q, night, _dir) = queue_with_night_job("night-missed-paused");
+        q.set_paused(night, true, 4).unwrap();
+        q.set_paused(night, false, NIGHT_OVER_MS).unwrap();
+        assert_eq!(state_of(&q, night), parked);
     }
 
     #[test]

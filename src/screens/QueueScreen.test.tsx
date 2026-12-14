@@ -86,6 +86,7 @@ describe("Queue screen", () => {
         // As stored after a restart too: the pause is the job's own state, with no note.
         jobOf("2026-12-13/first-talk", { state: "paused", error: null }),
         jobOf("2026-12-13/second-talk", { state: "paused", error: held }),
+        jobOf("2026-12-13/third-talk", { state: "paused", error: null, kind: "night" }),
       ]),
     );
     const line = /stays paused until resumed, also after a restart/;
@@ -94,6 +95,10 @@ describe("Queue screen", () => {
     const second = screen.getByRole("group", { name: "Job Second Talk" });
     expect(within(second).queryByText(line)).toBeNull();
     expect(within(second).getByText(held)).toBeTruthy();
+    // A night pass does not outlive its night, paused or not.
+    const dropped = /A night pass not run by 08:00 IST is dropped/;
+    expect(within(first).queryByText(dropped)).toBeNull();
+    expect(within(screen.getByRole("group", { name: "Job Third Talk" })).getByText(dropped)).toBeTruthy();
   });
 
   it("names the session with the job number on every per-job command", async () => {
