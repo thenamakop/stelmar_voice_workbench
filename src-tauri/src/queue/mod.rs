@@ -1103,7 +1103,7 @@ impl Queue {
             };
             last_end = last_end.max(end);
             // Its final cut waits on a list that cannot be read: the other sessions' night pass does not wait with it.
-            if s.parts_unreadable {
+            if s.parts_unreadable && !s.finished {
                 continue;
             }
             let q = plock(&s.handle.queue);
